@@ -172,6 +172,19 @@ async terminalPaste() : Promise<Result<null, CommandError>> {
 }
 },
 /**
+ * Write `text` to the host clipboard. Used for OSC 52 clipboard sequences emitted by
+ * remote terminal apps (e.g. TUI copy actions over SSH), which arrive asynchronously
+ * outside any webview user gesture where `navigator.clipboard.writeText` may be denied.
+ */
+async terminalCopy(text: string) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("terminal_copy", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Open an SFTP session for `host_name` (tech-gui.md §4.2). Awaits the core connect,
  * registers the manager under a fresh public id, and spawns the per-session
  * forwarder; the `sftp-connected` ack then arrives stamped with that id (§3.4).

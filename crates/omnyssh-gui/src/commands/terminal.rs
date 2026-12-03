@@ -84,3 +84,34 @@ pub fn terminal_paste(webview: tauri::Webview) -> Result<(), CommandError> {
     let _ = webview;
     Ok(())
 }
+
+/// Write `text` to the host clipboard. Used for OSC 52 clipboard sequences emitted by
+/// remote terminal apps (e.g. TUI copy actions over SSH), which arrive asynchronously
+/// outside any webview user gesture where `navigator.clipboard.writeText` may be denied.
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_copy(text: String) -> Result<(), CommandError> {
+    use std::sync::{Mutex, OnceLock};
+
+    // Keep the clipboard handle alive across calls so X11 clipboard ownership survives
+    // after the command returns.
+    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
+    let mutex = CLIPBOARD.get_or_init(|| Mutex::new(None));
+    let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|e| CommandError {
+            message: e.to_string(),
+        })?);
+    }
+    if let Err(err) = guard.as_mut().unwrap().set_text(&text) {
+        // Re-initialize once in case the handle went stale (e.g. display session change).
+        let mut fresh = arboard::Clipboard::new().map_err(|e| CommandError {
+            message: format!("{err}; clipboard reinit failed: {e}"),
+        })?;
+        fresh.set_text(&text).map_err(|e| CommandError {
+            message: e.to_string(),
+        })?;
+        *guard = Some(fresh);
+    }
+    Ok(())
+}

@@ -25,7 +25,7 @@ use commands::sftp::{
 };
 use commands::snippets::{delete_snippet, execute_snippet, list_snippets, save_snippet};
 use commands::terminal::{
-    terminal_close, terminal_open, terminal_paste, terminal_resize, terminal_write,
+    terminal_close, terminal_copy, terminal_open, terminal_paste, terminal_resize, terminal_write,
 };
 use commands::tray::set_tray_behavior;
 use commands::tunnels::{tunnel_start, tunnel_stop};
@@ -106,6 +106,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             terminal_resize,
             terminal_close,
             terminal_paste,
+            terminal_copy,
             sftp_open,
             sftp_list,
             sftp_upload,

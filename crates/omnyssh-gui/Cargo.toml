@@ -52,6 +52,9 @@ tauri-plugin-single-instance = "2.4"
 # `generate_context!` embeds the `plugins.updater` config and expands to serde_json at
 # runtime; also asserts the wire form of DTOs in tests (e.g. HostDto never carries a password).
 serde_json = "1"
+# Native OS clipboard writes for OSC 52 sequences from remote TUI apps (which arrive
+# asynchronously over SSH, outside a webview user gesture).
+arboard = { version = "3", default-features = false }
 
 # To restore SIGPIPE after a failed `exec` in the AppImage render retry — `std` resets
 # it as part of the child setup it runs in this process and never puts it back — and to

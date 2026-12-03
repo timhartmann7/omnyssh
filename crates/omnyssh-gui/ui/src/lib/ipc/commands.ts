@@ -211,6 +211,12 @@ export async function terminalPaste(): Promise<void> {
   if (res.status === 'error') throw new Error(res.error.message);
 }
 
+/** Write `text` to the host clipboard via the native backend (used for OSC 52). */
+export async function terminalCopy(text: string): Promise<void> {
+  const res = await commands.terminalCopy(text);
+  if (res.status === 'error') throw new Error(res.error.message);
+}
+
 /** Minimize and close to the tray, or not; resolves to what this desktop allows. */
 export async function setTrayBehavior(
   minimizeToTray: boolean,

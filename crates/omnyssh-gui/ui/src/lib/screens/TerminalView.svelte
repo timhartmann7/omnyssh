@@ -25,10 +25,12 @@
     terminalWrite,
     terminalResize,
     terminalClose,
-    terminalPaste
+    terminalPaste,
+    terminalCopy
   } from '$lib/ipc/commands';
   import { shouldFadeTop } from './terminalFade';
   import { chunkBytes, closesEndedTab, isCopyShortcut, layoutFallback } from './terminalInput';
+  import { parseOsc52Write } from './terminalOsc52';
   import { isMac } from '$lib/platform';
   import type { TerminalBytes } from '$lib/bindings';
 
@@ -141,6 +143,19 @@
       term.loadAddon(fitAddon);
       term.open(container);
       term.onScroll(syncScrolled);
+
+      // OSC 52 clipboard writes from remote TUI apps (e.g. Ariadne, tmux, vim) over SSH.
+      // Routed through the native Rust clipboard command so writes succeed asynchronously
+      // without requiring a webview user gesture; falls back to navigator.clipboard if needed.
+      term.parser.registerOscHandler(52, (data) => {
+        const text = parseOsc52Write(data);
+        if (text !== null) {
+          void terminalCopy(text).catch(() => {
+            void navigator.clipboard?.writeText(text).catch(() => {});
+          });
+        }
+        return true;
+      });
 
       // The #1 theme-regression guard (§5.1): push the matching xterm theme to this
       // terminal — including already-open ones — whenever the store flips. Its

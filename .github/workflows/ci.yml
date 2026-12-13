@@ -45,6 +45,44 @@ jobs:
         working-directory: crates/valkyriessh-gui/ui
         run: npm audit --audit-level=high
 
+  frontend-e2e:
+    name: Frontend end-to-end (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/valkyriessh-gui/ui/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: crates/valkyriessh-gui/ui
+        run: npm ci
+
+      - name: Install Playwright Chromium and system dependencies
+        working-directory: crates/valkyriessh-gui/ui
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser end-to-end tests
+        working-directory: crates/valkyriessh-gui/ui
+        run: npm run test:e2e
+
+      - name: Upload Playwright diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-e2e-diagnostics
+          path: |
+            crates/valkyriessh-gui/ui/test-results/
+            crates/valkyriessh-gui/ui/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
   hygiene:
     name: Repo hygiene guard
     runs-on: ubuntu-latest

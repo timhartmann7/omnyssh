@@ -61,10 +61,6 @@ pub fn load_hosts() -> anyhow::Result<Vec<Host>> {
 /// be written.
 pub fn save_hosts(hosts: &[Host]) -> anyhow::Result<()> {
     let dir = platform::app_config_dir().context("Cannot determine app config directory")?;
-
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("Failed to create directory {}", dir.display()))?;
-
     let path = dir.join("hosts.toml");
 
     let manual: Vec<Host> = hosts
@@ -76,12 +72,60 @@ pub fn save_hosts(hosts: &[Host]) -> anyhow::Result<()> {
     let file = HostsFile { hosts: manual };
     let content = toml::to_string_pretty(&file).context("Failed to serialise hosts")?;
 
-    // Write to a temp file and rename for atomic replacement (avoids a corrupt
-    // hosts.toml if the process is interrupted mid-write).
-    let tmp_path = path.with_extension("toml.tmp");
-    std::fs::write(&tmp_path, content)
-        .with_context(|| format!("Failed to write {}", tmp_path.display()))?;
-    if let Err(e) = std::fs::rename(&tmp_path, &path) {
+    write_private_file(&path, content.as_bytes())
+}
+
+/// Writes `content` atomically to `path` with owner-only permissions from the
+/// moment the temporary file is created, avoiding any window where sensitive
+/// config files (`hosts.toml`, `config.toml`, `snippets.toml`) are readable by
+/// other local users.
+pub(crate) fn write_private_file(path: &std::path::Path, content: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder
+                .create(parent)
+                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
+        }
+    }
+
+    let tmp_path = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let mut file = opts
+        .open(&tmp_path)
+        .with_context(|| format!("Failed to create {}", tmp_path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+
+    if let Err(e) = file.write_all(content).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e).with_context(|| format!("Failed to write {}", tmp_path.display()));
+    }
+    drop(file);
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e).with_context(|| {
             format!(
@@ -90,12 +134,6 @@ pub fn save_hosts(hosts: &[Host]) -> anyhow::Result<()> {
                 path.display()
             )
         });
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o600);
-        let _ = std::fs::set_permissions(&path, perms);
     }
 
     Ok(())

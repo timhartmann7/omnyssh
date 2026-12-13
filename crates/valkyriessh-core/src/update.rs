@@ -314,8 +314,14 @@ mod tests {
                 "/opt/homebrew/Cellar/valkyriessh/2.4.1/bin/valkyriessh",
                 InstallMethod::Homebrew,
             ),
-            ("/usr/local/homebrew/bin/valkyriessh", InstallMethod::Homebrew),
-            ("/nix/store/abc-valkyriessh-2.4.1/bin/valkyriessh", InstallMethod::Nix),
+            (
+                "/usr/local/homebrew/bin/valkyriessh",
+                InstallMethod::Homebrew,
+            ),
+            (
+                "/nix/store/abc-valkyriessh-2.4.1/bin/valkyriessh",
+                InstallMethod::Nix,
+            ),
             ("/usr/local/bin/valkyriessh", InstallMethod::Manual),
             ("/home/u/bin/valkyriessh", InstallMethod::Manual),
         ];

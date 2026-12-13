@@ -52,12 +52,34 @@
   import { HIGHLIGHT_LIMIT, seedQuery } from './terminalFind';
   import TerminalFind from './TerminalFind.svelte';
   import { parseOsc52Write } from './terminalOsc52';
+  import {
+    buildTmuxAttachCommand,
+    createReconnectGuard,
+    sanitizeTmuxSessionName
+  } from './terminalReconnect';
+  import { emitBroadcast, subscribeBroadcast } from '$lib/stores/workspaceLayout';
   import { clipboardPrefs } from '$lib/stores/clipboard';
   import Modal from '$lib/components/Modal.svelte';
   import { isMac, isWindows } from '$lib/platform';
   import type { TerminalBytes } from '$lib/bindings';
 
-  let { session, active }: { session: Session; active: boolean } = $props();
+  let {
+    session,
+    active,
+    focused = active,
+    inSplit = false,
+    paneStyle = '',
+    broadcastActive = false,
+    onFocusPane
+  }: {
+    session: Session;
+    active: boolean;
+    focused?: boolean;
+    inSplit?: boolean;
+    paneStyle?: string;
+    broadcastActive?: boolean;
+    onFocusPane?: () => void;
+  } = $props();
 
   // The Nerd Font families come after the generic `monospace`, not merely after the
   // named system ones: the named list is macOS/Windows-only, so on a Linux desktop a
@@ -80,7 +102,7 @@
   // array queue so long sessions never accumulate chained promise closures.
   const inputQueue: Uint8Array[] = [];
   let drainingInput = false;
-  function sendInput(bytes: Uint8Array): void {
+  function sendInputLocal(bytes: Uint8Array): void {
     if (termId == null || bytes.length === 0 || ended()) return;
     for (const chunk of chunkBytes(bytes)) {
       inputQueue.push(chunk);
@@ -108,18 +130,40 @@
     })();
   }
 
+  function sendInput(bytes: Uint8Array): void {
+    sendInputLocal(bytes);
+    if (broadcastActive && active && focused && bytes.length > 0) {
+      emitBroadcast(session.id, bytes);
+    }
+  }
+
   /** No dialog or palette holds the keyboard: keystrokes meant for a key passphrase
    *  must never reach the shell. */
   function keyboardFree(): boolean {
     return get(dialogs).length === 0 && !get(palette).open;
   }
 
-  /** The remote side ended the session: the tab stays for its last output, and the
-   *  backend has nothing left to write or resize. Read from the store, which a late
-   *  channel message can follow the exit into. */
+  /** The remote side ended the session (or it failed / was restored): the tab stays for
+   *  its last output and reconnect controls, and the backend has nothing left to write. */
   function ended(): boolean {
-    return get(sessions).some((s) => s.id === session.id && s.status === 'closed');
+    return get(sessions).some(
+      (s) => s.id === session.id && (s.status === 'closed' || s.status === 'failed')
+    );
   }
+
+  const connectGuard = createReconnectGuard();
+  let tmuxInput = $state('');
+  $effect(() => {
+    if (session.tmuxSession && !tmuxInput) {
+      tmuxInput = session.tmuxSession;
+    }
+  });
+  const tmuxValid = $derived(sanitizeTmuxSessionName(tmuxInput) !== null);
+  const showReconnectBanner = $derived(
+    session.status === 'closed' || session.status === 'failed'
+  );
+  let broadcastUnsub: (() => void) | undefined;
+  let reconnectRunner: ((withTmux?: string) => void) | undefined;
 
   let container: HTMLDivElement;
   let term: Terminal | undefined;
@@ -461,36 +505,99 @@
         if (term) term.options.theme = xtermTheme(t);
       });
 
-      // Route raw output into xterm. The channel is typed `number[]`, but the raw path
-      // actually delivers an `ArrayBuffer` (§3.3); `Uint8Array` wraps either.
-      const channel = new Channel<TerminalBytes>();
-      channel.onmessage = (msg) => {
-        if (!term) return;
-        if (!connected) {
-          connected = true;
-          // A large first chunk travels asynchronously and can land after the exit.
-          if (!ended()) sessions.setStatus(session.id, 'connected');
+      // Route raw output into xterm and open a PTY session. Wrapped in a reusable helper
+      // with a monotonic generation guard so reconnecting reuses this tab and scrollback
+      // without racing stale async opens (issue 13).
+      async function openPty(tmuxToAttach?: string): Promise<void> {
+        const gen = connectGuard.next();
+        const prevTermId = termId;
+        termId = undefined;
+        connected = false;
+        inputQueue.length = 0;
+        if (prevTermId != null) {
+          void terminalClose(prevTermId).catch(() => {});
         }
-        term.write(new Uint8Array(msg as unknown as ArrayBuffer), scheduleSyncScrolled);
+        sessions.setTermId(session.id, undefined);
+        sessions.clearRestored(session.id);
+        sessions.setStatus(session.id, 'connecting');
+        const cleanTmux = tmuxToAttach ? sanitizeTmuxSessionName(tmuxToAttach) ?? undefined : undefined;
+        if (cleanTmux) {
+          sessions.setTmuxSession(session.id, cleanTmux);
+          tmuxInput = cleanTmux;
+        }
+
+        let pendingTmuxCmd = cleanTmux ? buildTmuxAttachCommand(cleanTmux) : null;
+        let tmuxFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+        const sendPendingTmux = (): void => {
+          if (!pendingTmuxCmd || !connectGuard.isCurrent(gen) || destroyed) return;
+          const cmd = pendingTmuxCmd;
+          pendingTmuxCmd = null;
+          if (tmuxFallbackTimer !== undefined) {
+            clearTimeout(tmuxFallbackTimer);
+            tmuxFallbackTimer = undefined;
+          }
+          sendInputLocal(ENCODER.encode(cmd));
+        };
+
+        const channel = new Channel<TerminalBytes>();
+        channel.onmessage = (msg) => {
+          if (!term || !connectGuard.isCurrent(gen)) return;
+          if (!connected) {
+            connected = true;
+            if (!ended()) sessions.setStatus(session.id, 'connected');
+            if (pendingTmuxCmd) {
+              // Give the remote shell a brief moment to finish its prompt before sending tmux attach.
+              tmuxFallbackTimer = setTimeout(sendPendingTmux, 150);
+            }
+          }
+          term.write(new Uint8Array(msg as unknown as ArrayBuffer), scheduleSyncScrolled);
+        };
+
+        try {
+          safeFit();
+          const id = await terminalOpen(
+            session.hostName,
+            term?.cols || 80,
+            term?.rows || 24,
+            channel
+          );
+          if (destroyed || !connectGuard.isCurrent(gen)) {
+            void terminalClose(id).catch(() => {});
+            return;
+          }
+          termId = id;
+          sessions.setTermId(session.id, id);
+          const exited = terminalDidExit(id);
+          if (exited === false) {
+            sessions.setStatus(session.id, 'failed');
+            return;
+          }
+          if (exited) {
+            sessions.setStatus(session.id, 'closed');
+            return;
+          }
+          if (pendingTmuxCmd) {
+            tmuxFallbackTimer = setTimeout(sendPendingTmux, 600);
+          }
+          if (active && focused && keyboardFree()) term?.focus();
+        } catch (err) {
+          if (!connectGuard.isCurrent(gen)) return;
+          lastError.set(err instanceof Error ? err.message : String(err));
+          sessions.setStatus(session.id, 'failed');
+        }
+      }
+
+      reconnectRunner = (withTmux?: string) => {
+        if (destroyed || !term) return;
+        term.write(`\r\n\x1b[2m--- Reconnecting to ${session.hostName} ---\x1b[0m\r\n`);
+        void openPty(withTmux);
       };
 
-      // Fit before opening so the remote PTY starts at the visible size.
-      safeFit();
-      const id = await terminalOpen(session.hostName, term.cols || 80, term.rows || 24, channel);
-      if (destroyed) {
-        void terminalClose(id).catch(() => {});
-        return;
-      }
-      termId = id;
-      sessions.setTermId(session.id, id);
-      // The remote may have already exited before this id was recorded (fast-fail
-      // connect race): terminal-exited couldn't match the tab, so settle it now.
-      const exited = terminalDidExit(id);
-      if (exited === false) {
-        closeSession(session.id);
-        return;
-      }
-      if (exited) sessions.setStatus(session.id, 'closed');
+      broadcastUnsub = subscribeBroadcast((senderId, bytes) => {
+        if (senderId === session.id || !active || !broadcastActive || destroyed || ended()) return;
+        sendInputLocal(bytes);
+      });
 
       // Copy takes Ctrl+Shift+C whether or not anything is selected, so the chord never
       // reaches the shell. Returning false only keeps xterm out of it; the default is
@@ -556,7 +663,14 @@
       resizeObserver.observe(container);
 
       ready = true;
-      if (active && keyboardFree()) term.focus();
+      if (session.restored || session.status === 'closed') {
+        term.write(
+          `\x1b[2mRestored tab for ${session.hostName}${session.tmuxSession ? ` (tmux: ${session.tmuxSession})` : ''}.\r\nClick Reconnect above to open a new SSH session.\x1b[0m\r\n`
+        );
+      } else {
+        await openPty(session.tmuxSession);
+      }
+      if (active && focused && keyboardFree()) term.focus();
     })().catch((err) => {
       // `terminal_open` itself failed (e.g. the session could not be spawned): no
       // PtyExited follows, so mark the tab failed here instead of leaving it hung.
@@ -567,6 +681,8 @@
 
   onDestroy(() => {
     destroyed = true;
+    connectGuard.invalidate();
+    broadcastUnsub?.();
     if (scrollRaf !== undefined) {
       cancelAnimationFrame(scrollRaf);
       scrollRaf = undefined;
@@ -606,11 +722,11 @@
 
   $effect(() => {
     if (active && ready) {
-      void [$dialogs, $palette, $activeEntity];
+      void [$dialogs, $palette, $activeEntity, focused, paneStyle];
       requestAnimationFrame(() => {
         safeFit();
-        // An open find bar keeps the keyboard it had when the tab was left.
-        if (keyboardFree()) {
+        // Only the focused pane takes keyboard focus so split panes don't steal focus.
+        if (focused && keyboardFree()) {
           if (findOpen) findBar?.focus();
           else term?.focus();
         }
@@ -620,12 +736,135 @@
   });
 </script>
 
-<!-- bg-surface fills behind the macOS traffic lights. -->
-<div class:hidden={!active} class="absolute inset-0 overflow-hidden bg-surface">
+<!-- bg-surface fills behind the macOS traffic lights in single mode, or fills its split slot. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class:hidden={!active}
+  class="absolute overflow-hidden bg-surface flex flex-col"
+  class:inset-0={!inSplit}
+  class:rounded-lg={inSplit}
+  class:border={inSplit}
+  class:border-accent={inSplit && focused}
+  class:border-default={inSplit && !focused}
+  style={inSplit ? paneStyle : undefined}
+  onmousedown={() => {
+    if (inSplit && !focused) onFocusPane?.();
+  }}
+>
+  {#if inSplit}
+    <div
+      class="flex shrink-0 items-center justify-between gap-2 border-b border-default bg-surface-raised/80 px-2.5 py-1 text-xs"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <span
+          class="h-2 w-2 shrink-0 rounded-full"
+          class:bg-status-ok={session.status === 'connected'}
+          class:bg-status-crit={session.status === 'failed'}
+          class:bg-status-off={session.status === 'closed'}
+          class:bg-status-unknown={session.status === 'connecting' || session.status === 'unknown'}
+        ></span>
+        <span class="truncate font-medium text-fg">{session.hostName}</span>
+        {#if session.tmuxSession}
+          <span class="shrink-0 rounded bg-surface-inset px-1.5 py-0.5 font-mono text-[10px] text-muted">
+            tmux:{session.tmuxSession}
+          </span>
+        {/if}
+        {#if broadcastActive}
+          <span class="shrink-0 rounded bg-status-warn/20 px-1.5 py-0.5 text-[10px] font-medium text-status-warn">
+            BROADCAST
+          </span>
+        {/if}
+      </div>
+      <div class="flex shrink-0 items-center gap-1">
+        {#if showReconnectBanner}
+          <button
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] font-medium text-accent transition hover:bg-surface-inset"
+            onclick={() => reconnectRunner?.()}
+          >
+            Reconnect
+          </button>
+        {/if}
+        <button
+          type="button"
+          title="Close pane session"
+          aria-label="Close {session.hostName}"
+          class="rounded px-1.5 py-0.5 text-muted transition hover:bg-surface-inset hover:text-fg"
+          onclick={() => closeSession(session.id)}
+        >
+          ×
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if showReconnectBanner}
+    <div
+      role="region"
+      aria-label="Session reconnect controls"
+      class="z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-default bg-surface-raised px-3 py-2 text-xs"
+    >
+      <div class="flex items-center gap-2">
+        <span
+          class="h-2 w-2 rounded-full"
+          class:bg-status-crit={session.status === 'failed'}
+          class:bg-status-off={session.status === 'closed'}
+        ></span>
+        <span class="font-medium text-fg">
+          {#if session.restored}
+            Restored tab ({session.hostName})
+          {:else if session.status === 'failed'}
+            Connection failed ({session.hostName})
+          {:else}
+            Session disconnected ({session.hostName})
+          {/if}
+        </span>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          class="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg transition hover:opacity-90"
+          onclick={() => reconnectRunner?.()}
+        >
+          Reconnect
+        </button>
+        <input
+          type="text"
+          bind:value={tmuxInput}
+          placeholder="tmux session (optional)"
+          aria-label="tmux session name"
+          class="w-36 rounded-md border border-default bg-surface-inset px-2 py-1 text-xs text-fg placeholder:text-muted focus:border-accent focus:outline-none"
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && tmuxValid) {
+              e.preventDefault();
+              reconnectRunner?.(tmuxInput);
+            }
+          }}
+        />
+        <button
+          type="button"
+          disabled={!tmuxValid}
+          title="Reconnect and attach or create this tmux session"
+          class="rounded-md border border-default bg-surface px-2.5 py-1 text-xs font-medium text-fg transition hover:bg-surface-inset disabled:pointer-events-none disabled:opacity-40"
+          onclick={() => reconnectRunner?.(tmuxInput)}
+        >
+          Reconnect + tmux
+        </button>
+        <button
+          type="button"
+          class="rounded-md px-2 py-1 text-xs text-muted transition hover:bg-surface-inset hover:text-fg"
+          onclick={() => closeSession(session.id)}
+        >
+          Close
+        </button>
+      </div>
+    </div>
+  {/if}
+
   <!-- Padding is applied here so FitAddon measures the correct terminal size. -->
   <div
-    class="h-full w-full"
-    style="padding: max(var(--titlebar-h), 0.75rem) 0.5rem 1rem;"
+    class="relative min-h-0 flex-1 w-full"
+    style={inSplit ? 'padding: 0.35rem 0.45rem 0.5rem;' : 'padding: 0.5rem 0.5rem 0.75rem;'}
   >
     <div
       bind:this={container}

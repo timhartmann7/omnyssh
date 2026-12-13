@@ -11,6 +11,8 @@
   import { clipboardPrefs } from '$lib/stores/clipboard';
   import { dashboardView } from '$lib/stores/dashboardView';
   import { metricThresholds } from '$lib/stores/metricThresholds';
+  import { workspaceLayout } from '$lib/stores/workspaceLayout';
+  import { sessions } from '$lib/stores/sessions';
   import { lastError, notificationTimeout } from '$lib/stores/notifications';
   import { confirmQuit, handleCloseRequested, quitPrompt } from '$lib/stores/quit';
   import QuitConfirm from '$lib/components/QuitConfirm.svelte';
@@ -30,6 +32,8 @@
     void clipboardPrefs.hydrate();
     void dashboardView.hydrate();
     void metricThresholds.hydrate();
+    void workspaceLayout.hydrate();
+    void sessions.hydrateSavedTabs();
     void confirmQuit.hydrate();
     void notificationTimeout.hydrate();
     // Force a metric refresh on the user's interval; re-arms when the interval changes.

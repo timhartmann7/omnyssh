@@ -1287,46 +1287,216 @@ async fn write_local(
 /// Creates or truncates the local file `path`. A new file gets the permission bits
 /// `mode` less the umask, as sftp gives it, owner write included so the next transfer
 /// can replace it; an existing one keeps its own.
+///
+/// On Unix, walks every parent component with `openat(..., O_DIRECTORY | O_NOFOLLOW)`
+/// and creates/opens the final file with `openat(..., O_NOFOLLOW)` relative to the
+/// held parent directory descriptor, closing parent-directory symlink swap races (#4).
 async fn create_local_file(path: &str, mode: Option<u32>) -> std::io::Result<tokio::fs::File> {
-    reject_symlink_components(Path::new(path)).await?;
-
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        // Refuse a symlink at the final path even if it is swapped in after the
-        // component check. This prevents truncating a file outside the download tree.
-        options.custom_flags(libc::O_NOFOLLOW);
-        if let Some(mode) = mode {
-            options.mode(mode | 0o200);
-        }
+        let owned = PathBuf::from(path);
+        let file = tokio::task::spawn_blocking(move || create_local_file_unix(&owned, mode))
+            .await
+            .map_err(std::io::Error::other)??;
+        Ok(tokio::fs::File::from_std(file))
     }
     #[cfg(not(unix))]
-    let _ = mode;
-    options.open(path).await
+    {
+        let _ = mode;
+        let path_ref = Path::new(path);
+        reject_symlink_components(path_ref).await?;
+        if let Some(parent) = path_ref.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+        }
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let file = options.open(path_ref).await?;
+        // Post-open verification on Windows: ensure the final path is not a reparse point/symlink.
+        if tokio::fs::symlink_metadata(path_ref)
+            .await?
+            .file_type()
+            .is_symlink()
+        {
+            drop(file);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing symlinked download path '{}'", path_ref.display()),
+            ));
+        }
+        Ok(file)
+    }
 }
 
 /// Creates the local folder `path`, or merges into the one there. A new folder gets
 /// the permission bits `mode` less the umask, owner access added so it can be filled.
 async fn create_local_dir(path: &str, mode: Option<u32>) -> std::io::Result<()> {
-    reject_symlink_components(Path::new(path)).await?;
-
-    let mut builder = tokio::fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
-    if let Some(mode) = mode {
-        builder.mode(mode | 0o700);
+    {
+        let owned = PathBuf::from(path);
+        tokio::task::spawn_blocking(move || {
+            let _dir_fd = open_or_create_dir_unix(&owned, mode)?;
+            Ok(())
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
     #[cfg(not(unix))]
-    let _ = mode;
-    builder.create(path).await
+    {
+        let _ = mode;
+        reject_symlink_components(Path::new(path)).await?;
+        let mut builder = tokio::fs::DirBuilder::new();
+        builder.recursive(true);
+        builder.create(path).await
+    }
+}
+
+#[cfg(unix)]
+fn normalize_unix_download_path(path: &Path) -> std::io::Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            std::path::Component::RootDir => normalized.push(comp.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::Normal(seg) => normalized.push(seg),
+            std::path::Component::Prefix(_) => {}
+        }
+    }
+    // macOS keeps /tmp, /var, and /etc as fixed root-owned symlinks into /private.
+    // Rewrite only those three known system prefixes before strict O_NOFOLLOW traversal.
+    #[cfg(target_os = "macos")]
+    for alias in ["/tmp", "/var", "/etc"] {
+        if let Ok(rest) = normalized.strip_prefix(alias) {
+            let resolved = std::fs::canonicalize(alias)?;
+            return Ok(resolved.join(rest));
+        }
+    }
+    Ok(normalized)
+}
+
+#[cfg(unix)]
+fn open_or_create_dir_unix(
+    path: &Path,
+    mode: Option<u32>,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let normalized = normalize_unix_download_path(path)?;
+    let root_c = CString::new("/").expect("static path");
+    let root_fd = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut current = unsafe { OwnedFd::from_raw_fd(root_fd) };
+    let dir_mode: libc::mode_t = mode.map_or(0o755, |m| (m | 0o700) as libc::mode_t);
+
+    for comp in normalized.components() {
+        let std::path::Component::Normal(seg) = comp else {
+            continue;
+        };
+        let c_seg = CString::new(seg.as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains null byte")
+        })?;
+        // Attempt to create the directory relative to the held parent fd; EEXIST is fine
+        // as long as the subsequent O_DIRECTORY | O_NOFOLLOW open succeeds (refusing symlinks).
+        let mk = unsafe { libc::mkdirat(current.as_raw_fd(), c_seg.as_ptr(), dir_mode) };
+        if mk < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(err);
+            }
+        }
+        let next_fd = unsafe {
+            libc::openat(
+                current.as_raw_fd(),
+                c_seg.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next_fd < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ELOOP) || err.raw_os_error() == Some(libc::ENOTDIR)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing symlinked download path component '{}'",
+                        seg.to_string_lossy()
+                    ),
+                ));
+            }
+            return Err(err);
+        }
+        current = unsafe { OwnedFd::from_raw_fd(next_fd) };
+    }
+    Ok(current)
+}
+
+#[cfg(unix)]
+fn create_local_file_unix(path: &Path, mode: Option<u32>) -> std::io::Result<std::fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let normalized = normalize_unix_download_path(path)?;
+    let file_name = normalized.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing download file name",
+        )
+    })?;
+    let parent = normalized.parent().unwrap_or_else(|| Path::new("/"));
+    let parent_fd = open_or_create_dir_unix(parent, None)?;
+    let c_name = CString::new(file_name.as_bytes()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "file name contains null byte",
+        )
+    })?;
+    let file_mode: libc::c_uint = mode.map_or(0o644, |m| m | 0o200);
+    let fd = unsafe {
+        libc::openat(
+            parent_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            file_mode,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing symlinked download target '{}'",
+                    file_name.to_string_lossy()
+                ),
+            ));
+        }
+        return Err(err);
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 /// Rejects existing symlinks in every component of a local download destination.
-///
-/// The check uses symlink metadata (rather than metadata, which follows links), and
-/// create_local_file additionally uses O_NOFOLLOW for the final component on Unix.
-/// This keeps downloads from following pre-existing destination links.
+/// Used on Windows where POSIX `openat(O_NOFOLLOW)` is unavailable.
+#[cfg(not(unix))]
 async fn reject_symlink_components(path: &Path) -> std::io::Result<()> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()

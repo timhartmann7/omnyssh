@@ -6,7 +6,7 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with live NVIDIA GPU/VRAM telemetry, OSC 52 clipboard support, per-host alert thresholds, SFTP file editing, and Windows polish.
+> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **OSC 52 clipboard support**, and Windows polish.
 
 <img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
@@ -16,7 +16,8 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/mwbreur/ValkyrieSSH/release.yml)](https://github.com/mwbreur/ValkyrieSSH/actions)
 
 **[Install](#install)** •
-**[Features](#features)** •
+**[Features](#what-it-does)** •
+**[Security](#security)** •
 **[SSH keys](#ssh-key-setup)** •
 **[Comparison](#comparison)** •
 **[TUI version](#the-tui-version)** •
@@ -51,17 +52,28 @@ No account, no login screen, no telemetry. The app opens with an empty dashboard
 
 You add a server once. After that it sits on the dashboard as a card with live CPU, RAM and disk, uptime, distro, the top processes eating your CPU, and a badge for what runs on it. One click on `sh` drops you into a real PTY terminal. One click on `files` opens a two panel SFTP browser. Ten servers fit on one screen and refresh on their own.
 
-### Live dashboard
-Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidia-smi`) bars, uptime, OS version, top processes, and a Docker badge showing how many containers are up. Bars turn yellow, then red, so a sick server is obvious from across the room — and each host card has a gear button for **per-host alert thresholds & Ignore toggles** (so an AI server intentionally holding 94% VRAM doesn't stay red). Group the grid by tag, sort it, and in the desktop app drag cards into your own order.
+### Live dashboard, charts & alerts
+Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidia-smi`) bars, uptime, OS version, top processes, environment/safety badges (`PROD`, `STAGING`, `DEV`, `RO`), and a Docker badge showing how many containers are up. Bars turn yellow, then red, so a sick server is obvious from across the room — and each host card has:
+- **Per-host alert thresholds & Ignore toggles** (so an AI server intentionally holding 94% VRAM doesn't stay red).
+- **Historical metric charts (`1h` / `24h` / `7d`) & desktop alerts** with min/avg/max summaries, threshold bands, hysteresis, cooldown, recovery notifications, per-host mute, and a local alert history — zero telemetry or cloud upload.
+- Tag grouping, sorting, and drag-and-drop card ordering in the desktop app.
 
-### Real terminals
-Full PTY sessions in tabs with **OSC 52 clipboard support**, so remote TUI apps over SSH (tmux, vim/neovim, Ariadne, Claude Code, Codex) can copy directly to your local clipboard. Open as many servers as you need, switch between them from the sidebar, and keep them running while you work in the dashboard.
+### Split-pane terminals, reconnect & `tmux`
+Full GPU-accelerated (WebGL with automatic DOM fallback) PTY sessions with:
+- **Split-pane workspaces:** switch seamlessly between **1×1**, **1×2 (side-by-side)**, **2×1 (stacked)**, and **2×2 (grid)** layouts without dropping or reconnecting active sessions, with drag-to-resize dividers, per-pane host/tab pickers, and an opt-in **Broadcast input** toggle (off by default, with a prominent status banner when active).
+- **Reconnect & optional `tmux` reattachment:** disconnected, failed, or restored tabs stay readable and offer one-click **Reconnect** or **Reconnect + tmux** (safely attaching or creating a named `tmux` session). Terminal tabs restore across restarts in a disconnected state and never silently auto-connect.
+- **OSC 52 clipboard support:** remote TUI apps over SSH (`tmux`, `vim`/`neovim`, Ariadne, Claude Code, Codex) can copy directly to your local clipboard.
 
 ### Two panel SFTP
-Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Downloads refuse existing symlinks in the local destination path rather than following them. Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
+Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Downloads are hardened against symlink and parent-directory TOCTOU races (`openat`/`mkdirat` + `O_NOFOLLOW` on Unix, symlink component & post-open metadata verification on Windows). Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
 
-### Snippets
-Save the commands you paste every week. Pick a snippet, tick the hosts to send it to, and it runs on all of them at once. Snippets take parameters, so `sudo systemctl restart {{service}}` asks you for the name.
+### Snippets & production safeguards
+Save the commands you paste every week. Pick a snippet, tick the hosts to send it to, and run it across all of them at once with parameter substitution (`sudo systemctl restart {{service}}`). Mark sensitive servers as **Production** or **Read-only** — read-only hosts block automated snippet execution, and any run targeting production hosts requires explicit confirmation listing the exact production targets (enforced in the Rust backend as well as the UI).
+
+### Security
+- **Explicit SSH host-key verification:** Unknown host keys are never accepted silently. Before authentication proceeds, both GUI and TUI pause and display the host, key algorithm, and SHA-256 fingerprint so you can **Trust & Save**, **Trust Once** (session-only), or **Cancel**. Changed host keys remain a strict hard failure.
+- **Private config files:** Local host/snippet/app config files are written atomically with owner-only permissions (`0700` dir / `0600` file, `O_NOFOLLOW`) from creation time.
+- **Hardened desktop webview:** Ships with a restrictive Content Security Policy (CSP) and zero remote telemetry.
 
 ### Search everything
 Hit ⌘K and start typing. Every host you have, plus every session already open. Enter drops you into a terminal on the host you picked, or back into the session you left.

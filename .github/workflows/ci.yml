@@ -183,8 +183,8 @@ jobs:
           test -z "$(command -v node)" || { echo "node still present"; exit 1; }
           cargo build --locked
           cargo test --locked
-          test -f target/debug/omny || { echo "omny missing"; exit 1; }
+          test -f target/debug/valkyriessh || { echo "valkyriessh missing"; exit 1; }
           if [ -f target/debug/OmnySSH ]; then
             echo "GUI leaked into the bare build"; exit 1
           fi
-          echo "OK: bare build produced omny, excluded OmnySSH, needed no Node."
+          echo "OK: bare build produced valkyriessh, excluded OmnySSH, needed no Node."

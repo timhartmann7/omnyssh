@@ -6,7 +6,7 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client & server manager originally forked from `mwbreur/ValkyrieSSH` (Apache-2.0) and expanded with live NVIDIA GPU/VRAM telemetry, OSC 52 clipboard support, per-host alert thresholds, SFTP file editing, and Windows polish.
+> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with live NVIDIA GPU/VRAM telemetry, OSC 52 clipboard support, per-host alert thresholds, SFTP file editing, and Windows polish.
 
 <img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
@@ -58,7 +58,7 @@ Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidi
 Full PTY sessions in tabs with **OSC 52 clipboard support**, so remote TUI apps over SSH (tmux, vim/neovim, Ariadne, Claude Code, Codex) can copy directly to your local clipboard. Open as many servers as you need, switch between them from the sidebar, and keep them running while you work in the dashboard.
 
 ### Two panel SFTP
-Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
+Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Downloads refuse existing symlinks in the local destination path rather than following them. Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
 
 ### Snippets
 Save the commands you paste every week. Pick a snippet, tick the hosts to send it to, and it runs on all of them at once. Snippets take parameters, so `sudo systemctl restart {{service}}` asks you for the name.

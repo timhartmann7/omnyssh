@@ -1288,11 +1288,18 @@ async fn write_local(
 /// `mode` less the umask, as sftp gives it, owner write included so the next transfer
 /// can replace it; an existing one keeps its own.
 async fn create_local_file(path: &str, mode: Option<u32>) -> std::io::Result<tokio::fs::File> {
+    reject_symlink_components(Path::new(path)).await?;
+
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    if let Some(mode) = mode {
-        options.mode(mode | 0o200);
+    {
+        // Refuse a symlink at the final path even if it is swapped in after the
+        // component check. This prevents truncating a file outside the download tree.
+        options.custom_flags(libc::O_NOFOLLOW);
+        if let Some(mode) = mode {
+            options.mode(mode | 0o200);
+        }
     }
     #[cfg(not(unix))]
     let _ = mode;
@@ -1302,6 +1309,8 @@ async fn create_local_file(path: &str, mode: Option<u32>) -> std::io::Result<tok
 /// Creates the local folder `path`, or merges into the one there. A new folder gets
 /// the permission bits `mode` less the umask, owner access added so it can be filled.
 async fn create_local_dir(path: &str, mode: Option<u32>) -> std::io::Result<()> {
+    reject_symlink_components(Path::new(path)).await?;
+
     let mut builder = tokio::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -1311,6 +1320,58 @@ async fn create_local_dir(path: &str, mode: Option<u32>) -> std::io::Result<()> 
     #[cfg(not(unix))]
     let _ = mode;
     builder.create(path).await
+}
+
+/// Rejects existing symlinks in every component of a local download destination.
+///
+/// The check uses symlink metadata (rather than metadata, which follows links), and
+/// create_local_file additionally uses O_NOFOLLOW for the final component on Unix.
+/// This keeps downloads from following pre-existing destination links.
+async fn reject_symlink_components(path: &Path) -> std::io::Result<()> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut current = PathBuf::new();
+
+    for component in absolute.components() {
+        match component {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
+                current.push(component.as_os_str());
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                current.pop();
+            }
+            std::path::Component::Normal(name) => current.push(name),
+        }
+
+        match tokio::fs::symlink_metadata(&current).await {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                // macOS keeps /tmp, /var and /etc as root-owned aliases into /private.
+                // Resolve only these fixed OS aliases; user-selected symlinks below them
+                // remain rejected, while ordinary tempfile/download paths keep working.
+                #[cfg(target_os = "macos")]
+                if matches!(current.to_str(), Some("/tmp" | "/var" | "/etc")) {
+                    current = tokio::fs::canonicalize(&current).await?;
+                    continue;
+                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing symlinked download path component '{}'",
+                        current.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(())
 }
 
 /// Uploads a local file or, recursively, a local folder to `remote`.
@@ -2181,6 +2242,42 @@ mod tests {
             .expect_err("broke off");
         assert!(!err.is::<Cancelled>());
         assert!(!local.exists(), "no cut-off file passes for the whole one");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_download_refuses_a_symlink_file_target() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("outside.txt");
+        let link = tmp.path().join("download.txt");
+        std::fs::write(&outside, b"keep this file").expect("write outside file");
+        std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
+
+        let error = create_local_file(link.to_str().expect("utf-8 path"), None)
+            .await
+            .expect_err("a symlink target must be refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            std::fs::read(&outside).expect("read outside"),
+            b"keep this file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_download_refuses_a_symlinked_parent_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("outside");
+        let destination = tmp.path().join("destination");
+        std::fs::create_dir(&outside).expect("create outside directory");
+        std::os::unix::fs::symlink(&outside, &destination).expect("create directory symlink");
+
+        let target = destination.join("nested");
+        let error = create_local_dir(target.to_str().expect("utf-8 path"), None)
+            .await
+            .expect_err("a symlinked parent must be refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!outside.join("nested").exists());
     }
 
     #[cfg(unix)]

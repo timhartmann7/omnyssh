@@ -710,7 +710,7 @@
 
 <style>
   /* Override body's optimizeLegibility/user-select:none inside xterm so kerning/ligatures
-     never diverge from xterm's fixed cell grid and break wrapped-line selection (#164). */
+     never diverge from xterm's fixed cell grid and break wrapped-line selection (issue 164). */
   :global(.xterm),
   :global(.xterm .xterm-screen),
   :global(.xterm .xterm-rows) {

@@ -13,6 +13,7 @@ categories = ["network-programming"]
 # `net`: the local listeners of port forwarding.
 tokio = { workspace = true, features = ["net"] }
 walkdir = "2"
+libc = "0.2"
 
 # SSH. The ring backend, not aws-lc-rs: aws-lc-sys needs cmake and NASM on
 # Windows. flate2 keeps zlib compression.

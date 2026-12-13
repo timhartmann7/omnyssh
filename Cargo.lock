@@ -6502,6 +6502,7 @@ dependencies = [
  "dirs 5.0.1",
  "flate2",
  "glob",
+ "libc",
  "reqwest 0.12.28",
  "russh",
  "russh-sftp",

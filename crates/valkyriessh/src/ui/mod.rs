@@ -121,7 +121,9 @@ fn draw(frame: &mut Frame, state: &AppState, view: &ViewState) {
 
     // Kept off the terminal screen, whose keys belong to the remote shell.
     if !matches!(state.screen, Screen::Terminal) {
-        if let Some(prompt) = view.passphrase_prompts.first() {
+        if let Some(prompt) = view.host_key_prompts.first() {
+            popup::render_host_key_prompt(frame, prompt, &view.theme);
+        } else if let Some(prompt) = view.passphrase_prompts.first() {
             popup::render_passphrase_prompt(frame, prompt, &view.theme);
         } else if let Some(prompt) = view.password_prompts.first() {
             popup::render_password_prompt(frame, prompt, &view.theme);

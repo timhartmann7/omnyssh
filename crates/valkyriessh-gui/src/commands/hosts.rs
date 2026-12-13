@@ -109,6 +109,8 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
     // An omitted monitoring mode means "unchanged", not "back to SSH" — losing it
     // would silently start logging in to a device chosen for reachability only.
     let monitoring_given = input.monitoring.is_some();
+    let environment_given = input.environment.is_some();
+    let read_only_given = input.read_only.is_some();
     let mut host = Host::from(input);
     match hosts.iter().position(|h| h.name == host.name) {
         Some(i) => {
@@ -116,6 +118,12 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
             if !monitoring_given {
                 host.monitoring = existing.monitoring;
                 host.monitor_port = existing.monitor_port;
+            }
+            if !environment_given {
+                host.environment = existing.environment;
+            }
+            if !read_only_given {
+                host.read_only = existing.read_only;
             }
             host.password = host.password.or_else(|| existing.password.clone());
             host.identity_file = host
@@ -195,6 +203,8 @@ mod tests {
             local_forwards: vec![],
             tunnel_autostart: false,
             forward_agent: false,
+            environment: None,
+            read_only: None,
         }
     }
 

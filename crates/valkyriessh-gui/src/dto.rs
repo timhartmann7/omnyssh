@@ -9,11 +9,46 @@ use valkyriessh_core::config::snippets::{Snippet, SnippetScope};
 use valkyriessh_core::event::{
     DetectedService, MetricValue, Metrics, ProcessInfo, ServiceKind, ServiceMetric,
 };
-use valkyriessh_core::ssh::client::{ConnectionStatus, Host, HostSource, MonitorMode};
+use valkyriessh_core::ssh::client::{
+    ConnectionStatus, Host, HostEnvironment, HostSource, MonitorMode,
+};
 use valkyriessh_core::ssh::key_setup::KeySetupStep;
 use valkyriessh_core::ssh::sftp::FileEntry;
 use valkyriessh_core::ssh::tunnel::{LocalForward, TunnelStatus};
 use valkyriessh_core::update::UpdateInfo;
+
+/// Host environment tier for production safeguards (issue 16).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum HostEnvironmentDto {
+    #[default]
+    Standard,
+    Development,
+    Staging,
+    Production,
+}
+
+impl From<HostEnvironment> for HostEnvironmentDto {
+    fn from(env: HostEnvironment) -> Self {
+        match env {
+            HostEnvironment::Standard => Self::Standard,
+            HostEnvironment::Development => Self::Development,
+            HostEnvironment::Staging => Self::Staging,
+            HostEnvironment::Production => Self::Production,
+        }
+    }
+}
+
+impl From<HostEnvironmentDto> for HostEnvironment {
+    fn from(env: HostEnvironmentDto) -> Self {
+        match env {
+            HostEnvironmentDto::Standard => Self::Standard,
+            HostEnvironmentDto::Development => Self::Development,
+            HostEnvironmentDto::Staging => Self::Staging,
+            HostEnvironmentDto::Production => Self::Production,
+        }
+    }
+}
 
 /// Host origin, mirrors `valkyriessh_core::ssh::client::HostSource`.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -73,6 +108,10 @@ pub struct HostDto {
     pub local_forwards: Vec<LocalForwardDto>,
     pub tunnel_autostart: bool,
     pub forward_agent: bool,
+    #[serde(default)]
+    pub environment: HostEnvironmentDto,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// One `ssh -L` rule (tech-gui.md §4.1): listen on `bindAddress:bindPort` here and
@@ -131,6 +170,10 @@ pub struct HostInputDto {
     pub local_forwards: Vec<LocalForwardDto>,
     pub tunnel_autostart: bool,
     pub forward_agent: bool,
+    #[serde(default)]
+    pub environment: Option<HostEnvironmentDto>,
+    #[serde(default)]
+    pub read_only: Option<bool>,
 }
 
 /// What this desktop allows the tray (tech-gui.md §4.2 `set_tray_behavior`): an icon
@@ -365,6 +408,8 @@ impl From<&Host> for HostDto {
             local_forwards: host.local_forwards.iter().map(Into::into).collect(),
             tunnel_autostart: host.tunnel_autostart,
             forward_agent: host.forward_agent,
+            environment: host.environment.into(),
+            read_only: host.read_only,
         }
     }
 }
@@ -455,6 +500,8 @@ impl From<HostInputDto> for Host {
             local_forwards: dto.local_forwards.into_iter().map(Into::into).collect(),
             tunnel_autostart: dto.tunnel_autostart,
             forward_agent: dto.forward_agent,
+            environment: dto.environment.map(Into::into).unwrap_or_default(),
+            read_only: dto.read_only.unwrap_or(false),
             key_setup_date: None,
             password_auth_disabled: None,
         }
@@ -742,6 +789,8 @@ mod tests {
             local_forwards: vec![],
             tunnel_autostart: false,
             forward_agent: false,
+            environment: None,
+            read_only: None,
         }
     }
 
@@ -798,6 +847,8 @@ mod tests {
             local_forwards: vec![],
             tunnel_autostart: false,
             forward_agent: false,
+            environment: None,
+            read_only: None,
         });
         assert!(host.identity_file.is_none());
         assert!(host.password.is_none());

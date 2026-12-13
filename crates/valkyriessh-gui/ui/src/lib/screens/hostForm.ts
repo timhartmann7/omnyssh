@@ -3,7 +3,13 @@
 // validation mirrors the TUI's `HostForm::to_host` (crates/valkyriessh/src/app/host.rs)
 // so both frontends produce the same `hosts.toml` shape and error messages.
 
-import type { HostDto, HostInputDto, LocalForwardDto, MonitorModeDto } from '$lib/bindings';
+import type {
+  HostDto,
+  HostEnvironmentDto,
+  HostInputDto,
+  LocalForwardDto,
+  MonitorModeDto
+} from '$lib/bindings';
 
 /** One port-forward row as typed: listen on `[address:]port` here, reach
  *  `remoteHost:remotePort` from the host. */
@@ -29,6 +35,8 @@ export interface HostFormFields {
   forwards: ForwardRow[];
   tunnelAutostart: boolean;
   forwardAgent: boolean;
+  environment: HostEnvironmentDto;
+  readOnly: boolean;
 }
 
 export function emptyForm(): HostFormFields {
@@ -47,7 +55,9 @@ export function emptyForm(): HostFormFields {
     monitorPort: '',
     forwards: [],
     tunnelAutostart: false,
-    forwardAgent: false
+    forwardAgent: false,
+    environment: 'standard',
+    readOnly: false
   };
 }
 
@@ -83,7 +93,9 @@ export function formFromHost(h: HostDto): HostFormFields {
     monitorPort: h.monitorPort == null ? '' : String(h.monitorPort),
     forwards: h.localForwards.map(rowFromForward),
     tunnelAutostart: h.tunnelAutostart,
-    forwardAgent: h.forwardAgent
+    forwardAgent: h.forwardAgent,
+    environment: h.environment ?? 'standard',
+    readOnly: h.readOnly ?? false
   };
 }
 
@@ -207,7 +219,9 @@ export function formToInput(f: HostFormFields): HostFormResult {
       localForwards,
       // The switch hides with the last row; a flag nobody can see must not linger.
       tunnelAutostart: f.tunnelAutostart && localForwards.length > 0,
-      forwardAgent: f.forwardAgent
+      forwardAgent: f.forwardAgent,
+      environment: f.environment,
+      readOnly: f.readOnly
     }
   };
 }

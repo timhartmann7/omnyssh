@@ -9,7 +9,7 @@ use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
 use valkyriessh_core::config::snippets::{load_snippets, save_snippets, Snippet};
-use valkyriessh_core::ssh::client::Host;
+use valkyriessh_core::ssh::client::{check_multi_host_policy, Host};
 use valkyriessh_core::ssh::session::SshSession;
 
 use crate::dto::SnippetDto;
@@ -61,6 +61,7 @@ pub async fn execute_snippet(
     snippet_name: String,
     host_names: Vec<String>,
     params: HashMap<String, String>,
+    confirm_production: Option<bool>,
 ) -> Result<(), CommandError> {
     let snippet = load()
         .await?
@@ -79,6 +80,13 @@ pub async fn execute_snippet(
             message: "no matching hosts to execute on".to_string(),
         });
     }
+
+    // Backend-enforced production & read-only safeguard (issue 16): cannot be bypassed by GUI IPC.
+    check_multi_host_policy(&hosts, confirm_production.unwrap_or(false)).map_err(|e| {
+        CommandError {
+            message: e.to_string(),
+        }
+    })?;
 
     for host in hosts {
         let app = app.clone();

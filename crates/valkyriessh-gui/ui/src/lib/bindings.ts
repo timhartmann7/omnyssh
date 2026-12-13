@@ -102,9 +102,9 @@ async deleteSnippet(name: string) : Promise<Result<null, CommandError>> {
  * runs the command over a fresh SSH session and emits a `snippet-result` (§4.3).
  * Fire-and-forget: results arrive as events, mirroring the core's own model.
  */
-async executeSnippet(snippetName: string, hostNames: string[], params: Partial<{ [key in string]: string }>) : Promise<Result<null, CommandError>> {
+async executeSnippet(snippetName: string, hostNames: string[], params: Partial<{ [key in string]: string }>, confirmProduction: boolean | null) : Promise<Result<null, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("execute_snippet", { snippetName, hostNames, params }) };
+    return { status: "ok", data: await TAURI_INVOKE("execute_snippet", { snippetName, hostNames, params, confirmProduction }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -602,6 +602,17 @@ async answerPassword(requestId: number, password: string | null) : Promise<Resul
 }
 },
 /**
+ * Answer an unknown SSH host-key verification prompt (`trust_save`, `trust_once`, or `reject`).
+ */
+async answerHostKey(requestId: number, decision: string) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("answer_host_key", { requestId, decision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Minimize and close to the tray, or not. Resolves to what this desktop allows —
  * a tray at all, and minimizing into it; what it does not, the window keeps doing
  * as before.
@@ -696,6 +707,7 @@ fileContentReadFailed: FileContentReadFailed,
 fileContentReady: FileContentReady,
 filePreview: FilePreview,
 fileWriteDone: FileWriteDone,
+hostKeyVerificationRequired: HostKeyVerificationRequired,
 hostStatusChanged: HostStatusChanged,
 hostsLoaded: HostsLoaded,
 keyPassphraseRequired: KeyPassphraseRequired,
@@ -722,6 +734,7 @@ fileContentReadFailed: "file-content-read-failed",
 fileContentReady: "file-content-ready",
 filePreview: "file-preview",
 fileWriteDone: "file-write-done",
+hostKeyVerificationRequired: "host-key-verification-required",
 hostStatusChanged: "host-status-changed",
 hostsLoaded: "hosts-loaded",
 keyPassphraseRequired: "key-passphrase-required",
@@ -792,7 +805,11 @@ export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; 
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;
  * the key path itself never crosses the boundary.
  */
-export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean }
+export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; environment?: HostEnvironmentDto; readOnly?: boolean }
+/**
+ * Host environment tier for production safeguards (issue 16).
+ */
+export type HostEnvironmentDto = "standard" | "development" | "staging" | "production"
 /**
  * Inbound host form payload for `save_host` (tech-gui.md §4.1, Stage 4.1). Always
  * builds a **manual** `Host`: editing an SSH-config import saves a copy that shadows
@@ -801,7 +818,12 @@ export type HostDto = { name: string; hostname: string; user: string; port: numb
  * travel back out: the outbound `HostDto` omits both (§3.4). Inbound only, so it
  * derives `Deserialize` (not `Serialize`).
  */
-export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean }
+export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null }
+/**
+ * An unknown SSH host key was presented during handshake and requires explicit
+ * user trust confirmation before authentication proceeds.
+ */
+export type HostKeyVerificationRequired = { requestId: number; host: string; port: number; algorithm: string; fingerprint: string }
 /**
  * Host origin, mirrors `valkyriessh_core::ssh::client::HostSource`.
  */

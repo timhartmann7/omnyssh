@@ -1080,6 +1080,75 @@ pub fn render_passphrase_prompt(frame: &mut Frame, prompt: &PassphrasePrompt, th
 }
 
 /// Renders the prompt for a login password a connection waits on.
+/// Modal confirmation for an unknown SSH host key (before authentication).
+pub fn render_host_key_prompt(
+    frame: &mut Frame,
+    prompt: &crate::app::HostKeyPrompt,
+    theme: &Theme,
+) {
+    let area = centred_rect(72, 35, frame.area());
+    frame.render_widget(Clear, area);
+
+    let block = Block::default()
+        .title(" Unknown SSH Host Key ")
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.highlight));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let target = if prompt.port == 22 {
+        prompt.host.clone()
+    } else {
+        format!("{}:{}", prompt.host, prompt.port)
+    };
+    let lines = vec![
+        Line::from(Span::styled(
+            format!("  Host:        {target}"),
+            Style::default()
+                .fg(theme.text_primary)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            format!("  Algorithm:   {}", prompt.algorithm),
+            Style::default().fg(theme.text_secondary),
+        )),
+        Line::from(Span::styled(
+            format!("  Fingerprint: {}", prompt.fingerprint),
+            Style::default().fg(theme.accent),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  Verify this fingerprint before trusting the server.",
+            Style::default().fg(theme.text_muted),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  [Y/Enter] ",
+                Style::default()
+                    .fg(theme.success_border)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Trust & Save   ", Style::default().fg(theme.text_primary)),
+            Span::styled(
+                "[O] ",
+                Style::default()
+                    .fg(theme.highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Trust Once   ", Style::default().fg(theme.text_primary)),
+            Span::styled(
+                "[N/Esc] ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Cancel", Style::default().fg(theme.text_primary)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 pub fn render_password_prompt(frame: &mut Frame, prompt: &PasswordPrompt, theme: &Theme) {
     render_secret_prompt(
         frame,

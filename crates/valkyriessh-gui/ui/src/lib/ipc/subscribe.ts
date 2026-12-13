@@ -26,7 +26,8 @@ import {
   applyTransferProgress,
   applyTunnelStatusChanged,
   applyKeyPassphraseRequired,
-  applyPasswordRequired
+  applyPasswordRequired,
+  applyHostKeyVerificationRequired
 } from './router';
 
 export async function startEventBridge(): Promise<() => void> {
@@ -57,6 +58,11 @@ export async function startEventBridge(): Promise<() => void> {
     offs.push(await events.updateAvailable.listen((e) => applyUpdateAvailable(e.payload)));
     offs.push(await events.keyPassphraseRequired.listen((e) => applyKeyPassphraseRequired(e.payload)));
     offs.push(await events.passwordRequired.listen((e) => applyPasswordRequired(e.payload)));
+    offs.push(
+      await events.hostKeyVerificationRequired.listen((e) =>
+        applyHostKeyVerificationRequired(e.payload)
+      )
+    );
     offs.push(await events.error.listen((e) => applyError(e.payload.message)));
   } catch (err) {
     offs.forEach((off) => off());

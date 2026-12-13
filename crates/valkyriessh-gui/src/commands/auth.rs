@@ -31,3 +31,22 @@ pub fn answer_password(request_id: u64, password: Option<String>) -> Result<(), 
         message: e.to_string(),
     })
 }
+
+/// Answer an unknown SSH host-key verification prompt (`trust_save`, `trust_once`, or `reject`).
+#[tauri::command]
+#[specta::specta]
+pub fn answer_host_key(request_id: u64, decision: String) -> Result<(), CommandError> {
+    let parsed = match decision.as_str() {
+        "trust_save" => valkyriessh_core::ssh::host_key::HostKeyDecision::TrustAndSave,
+        "trust_once" => valkyriessh_core::ssh::host_key::HostKeyDecision::TrustOnce,
+        "reject" => valkyriessh_core::ssh::host_key::HostKeyDecision::Reject,
+        other => {
+            return Err(CommandError {
+                message: format!("invalid host-key decision: {other}"),
+            });
+        }
+    };
+    valkyriessh_core::ssh::host_key::answer(request_id, parsed).map_err(|e| CommandError {
+        message: e.to_string(),
+    })
+}

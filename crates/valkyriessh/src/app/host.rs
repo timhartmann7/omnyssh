@@ -286,6 +286,8 @@ impl HostForm {
             password,
             proxy_jump: None,
             tags,
+            environment: Default::default(),
+            read_only: false,
             notes,
             source,
             original_ssh_host: None,

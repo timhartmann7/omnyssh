@@ -6,6 +6,7 @@ import type {
   ConnectionStatusDto,
   FilePreview,
   HostDto,
+  HostKeyVerificationRequired,
   KeyPassphraseRequired,
   KeySetupComplete,
   KeySetupFailed,
@@ -25,6 +26,7 @@ import type {
 import { hosts } from '$lib/stores/hosts';
 import { statuses } from '$lib/stores/statuses';
 import { metrics, mergeMetrics, recordMetricHistory } from '$lib/stores/metrics';
+import { evaluateReachabilityAlert, recordMetricSample } from '$lib/stores/metricAlerts';
 import { services } from '$lib/stores/services';
 import { tunnels } from '$lib/stores/tunnels';
 import { snippetRun, reduceRunResult } from '$lib/stores/snippets';
@@ -41,6 +43,7 @@ import {
 } from '$lib/stores/keySetup';
 import { enqueuePassphrase, passphraseQueue } from '$lib/stores/passphrase';
 import { passwordQueue } from '$lib/stores/password';
+import { hostKeyQueue } from '$lib/stores/hostKey';
 import { offerUpdate } from '$lib/stores/update';
 import type { UpdateAvailable } from '$lib/bindings';
 
@@ -61,6 +64,7 @@ export function applyHostStatusChanged(payload: {
   status: ConnectionStatusDto;
 }): void {
   statuses.update((m) => new Map(m).set(payload.hostName, payload.status));
+  evaluateReachabilityAlert(payload.hostName, payload.status);
 }
 
 export function applyMetricsUpdated(payload: { hostName: string; metrics: MetricsDto }): void {
@@ -70,6 +74,7 @@ export function applyMetricsUpdated(payload: { hostName: string; metrics: Metric
     return new Map(m).set(payload.hostName, merged);
   });
   recordMetricHistory(payload.hostName, merged);
+  recordMetricSample(payload.hostName, merged);
 }
 
 export function applyServicesDetected(payload: { hostName: string; services: ServiceDto[] }): void {
@@ -191,4 +196,9 @@ export function applyKeyPassphraseRequired(payload: KeyPassphraseRequired): void
 // A login waiting for its password (tech-gui.md §4.3); answered by `answer_password`.
 export function applyPasswordRequired(payload: PasswordRequired): void {
   passwordQueue.update((queue) => [...queue, payload]);
+}
+
+// An unknown SSH host key awaiting explicit user confirmation (issue 3).
+export function applyHostKeyVerificationRequired(payload: HostKeyVerificationRequired): void {
+  hostKeyQueue.update((queue) => [...queue, payload]);
 }

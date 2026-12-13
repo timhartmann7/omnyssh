@@ -11,6 +11,7 @@
   import KeySetupProgress from '$lib/screens/KeySetupProgress.svelte';
   import PassphrasePrompt from '$lib/screens/PassphrasePrompt.svelte';
   import PasswordPrompt from '$lib/screens/PasswordPrompt.svelte';
+  import HostKeyPrompt from '$lib/screens/HostKeyPrompt.svelte';
   import UpdateBanner from './UpdateBanner.svelte';
   import { support } from '$lib/stores/support';
   import { get } from 'svelte/store';
@@ -63,6 +64,7 @@
   {/if}
   <KeySetupProgress />
   <PassphrasePrompt />
+  <HostKeyPrompt />
   <PasswordPrompt />
   <UpdateBanner />
 </div>

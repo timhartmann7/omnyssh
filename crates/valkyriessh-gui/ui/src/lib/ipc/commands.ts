@@ -64,8 +64,14 @@ export async function executeSnippet(
   snippetName: string,
   hostNames: string[],
   params: Record<string, string>,
+  confirmProduction = false,
 ): Promise<void> {
-  const res = await commands.executeSnippet(snippetName, hostNames, params);
+  const res = await commands.executeSnippet(
+    snippetName,
+    hostNames,
+    params,
+    confirmProduction,
+  );
   if (res.status === "error") throw new Error(res.error.message);
 }
 
@@ -414,6 +420,17 @@ export async function answerPassword(
   password: string | null,
 ): Promise<void> {
   const res = await commands.answerPassword(requestId, password);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+export type HostKeyDecision = "trust_save" | "trust_once" | "reject";
+
+/** Answer an unknown SSH host-key verification prompt. */
+export async function answerHostKey(
+  requestId: number,
+  decision: HostKeyDecision,
+): Promise<void> {
+  const res = await commands.answerHostKey(requestId, decision);
   if (res.status === "error") throw new Error(res.error.message);
 }
 

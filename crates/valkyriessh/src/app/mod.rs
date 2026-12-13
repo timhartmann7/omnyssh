@@ -188,6 +188,8 @@ pub struct ViewState {
     pub passphrase_prompts: Vec<PassphrasePrompt>,
     /// Logins waiting for a password, oldest first; the first is shown.
     pub password_prompts: Vec<PasswordPrompt>,
+    /// Unknown SSH host keys waiting for explicit user trust confirmation.
+    pub host_key_prompts: Vec<HostKeyPrompt>,
 }
 
 impl ViewState {
@@ -210,6 +212,7 @@ impl ViewState {
             update_popup: None,
             passphrase_prompts: Vec::new(),
             password_prompts: Vec::new(),
+            host_key_prompts: Vec::new(),
         }
     }
 }
@@ -241,6 +244,15 @@ pub struct PasswordPrompt {
     /// Fingerprint of a host key first seen on this connection.
     pub new_host_key: Option<String>,
     pub field: FormField,
+}
+
+/// Prompt asking the user to confirm an unknown SSH host key before authentication.
+pub struct HostKeyPrompt {
+    pub request_id: u64,
+    pub host: String,
+    pub port: u16,
+    pub algorithm: String,
+    pub fingerprint: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +318,7 @@ impl App {
     pub fn new(config: AppConfig) -> Self {
         let (tx, rx) = mpsc::channel(256);
         let (core_tx, core_rx) = mpsc::channel(256);
+        valkyriessh_core::ssh::host_key::register_prompter(core_tx.clone());
         let theme = Theme::from_name(&config.ui.theme);
         let keybindings = ParsedKeybindings::from_config(&config.keybindings);
         let tunnel_manager = TunnelManager::new(core_tx.clone());
@@ -996,6 +1009,27 @@ impl App {
                     retry,
                     new_host_key,
                     field: FormField::default(),
+                });
+            }
+
+            CoreEvent::HostKeyVerificationRequired {
+                request_id,
+                host,
+                port,
+                algorithm,
+                fingerprint,
+            } => {
+                if self.state.read().await.screen == Screen::Terminal {
+                    self.view.status_message = Some(format!(
+                        "Verify host key for {host}:{port} — Ctrl+Q to confirm"
+                    ));
+                }
+                self.view.host_key_prompts.push(HostKeyPrompt {
+                    request_id,
+                    host,
+                    port,
+                    algorithm,
+                    fingerprint,
                 });
             }
 

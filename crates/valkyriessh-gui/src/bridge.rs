@@ -86,6 +86,22 @@ pub async fn forward_core_events(
                 }
                 .emit(&app);
             }
+            CoreEvent::HostKeyVerificationRequired {
+                request_id,
+                host,
+                port,
+                algorithm,
+                fingerprint,
+            } => {
+                let _ = events::HostKeyVerificationRequired {
+                    request_id,
+                    host,
+                    port,
+                    algorithm,
+                    fingerprint,
+                }
+                .emit(&app);
+            }
             // Remote shell exit / dropped connection. The core queued the session's
             // last bytes on the raw tap before this, so the tap's forwarder ends the
             // tab behind them (§3.4).

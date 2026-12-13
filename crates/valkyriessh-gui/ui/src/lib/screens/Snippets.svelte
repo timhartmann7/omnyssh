@@ -67,12 +67,13 @@
   async function execute(
     snippet: SnippetDto,
     hostNames: string[],
-    params: Record<string, string>
+    params: Record<string, string>,
+    confirmProduction: boolean
   ): Promise<void> {
     dialog = null;
     beginRun(snippet.name, hostNames);
     try {
-      await executeSnippet(snippet.name, hostNames, params);
+      await executeSnippet(snippet.name, hostNames, params, confirmProduction);
     } catch (e) {
       // The command itself failed (snippet gone, no resolvable hosts): no per-host
       // results will arrive, so fail the still-pending entries rather than leave the
@@ -179,7 +180,8 @@
   {@const snippet = dialog.snippet}
   <SnippetRunner
     {snippet}
-    onExecute={(hostNames, params) => execute(snippet, hostNames, params)}
+    onExecute={(hostNames, params, confirmProduction) =>
+      execute(snippet, hostNames, params, confirmProduction)}
     onCancel={() => (dialog = null)}
   />
 {:else if dialog?.kind === 'delete'}

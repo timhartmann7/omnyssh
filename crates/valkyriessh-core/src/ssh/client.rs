@@ -40,6 +40,74 @@ impl MonitorMode {
     }
 }
 
+/// Environment classification for production safeguards (issue 16).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HostEnvironment {
+    /// Unclassified / general-purpose host (default for backward compatibility).
+    #[default]
+    Standard,
+    Development,
+    Staging,
+    Production,
+}
+
+impl HostEnvironment {
+    fn is_standard(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+}
+
+/// Result of checking a host selection against production and read-only policies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MultiHostPolicyError {
+    /// One or more selected hosts are marked read-only and refuse automated command execution.
+    ReadOnlyHosts(Vec<String>),
+    /// One or more selected hosts are marked Production and require explicit confirmation.
+    ProductionConfirmationRequired(Vec<String>),
+}
+
+impl std::fmt::Display for MultiHostPolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadOnlyHosts(names) => write!(
+                f,
+                "Refused: host(s) marked read-only cannot run snippets ({})",
+                names.join(", ")
+            ),
+            Self::ProductionConfirmationRequired(names) => write!(
+                f,
+                "Confirmation required: target selection includes production host(s) ({})",
+                names.join(", ")
+            ),
+        }
+    }
+}
+
+/// Enforces host safety policies before executing a snippet/command on `hosts`.
+pub fn check_multi_host_policy(
+    hosts: &[Host],
+    confirm_production: bool,
+) -> Result<(), MultiHostPolicyError> {
+    let read_only: Vec<String> = hosts
+        .iter()
+        .filter(|h| h.read_only)
+        .map(|h| h.name.clone())
+        .collect();
+    if !read_only.is_empty() {
+        return Err(MultiHostPolicyError::ReadOnlyHosts(read_only));
+    }
+    let prod: Vec<String> = hosts
+        .iter()
+        .filter(|h| h.environment == HostEnvironment::Production)
+        .map(|h| h.name.clone())
+        .collect();
+    if !prod.is_empty() && !confirm_production {
+        return Err(MultiHostPolicyError::ProductionConfirmationRequired(prod));
+    }
+    Ok(())
+}
+
 /// A single host entry used for SSH connections.
 ///
 /// Populated either from `~/.ssh/config` (via the parser) or from
@@ -73,6 +141,12 @@ pub struct Host {
     /// Organisational tags (e.g. `["production", "web"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Environment tier for production safeguards (defaults to `standard`).
+    #[serde(default, skip_serializing_if = "HostEnvironment::is_standard")]
+    pub environment: HostEnvironment,
+    /// When true, blocks automated snippet/command execution against this host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// Free-text notes about this host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -150,6 +224,8 @@ impl Default for Host {
             password: None,
             proxy_jump: None,
             tags: Vec::new(),
+            environment: HostEnvironment::default(),
+            read_only: false,
             notes: None,
             source: HostSource::default(),
             original_ssh_host: None,
@@ -242,5 +318,37 @@ mod tests {
 
         assert_eq!(read.monitoring, MonitorMode::TcpPort);
         assert_eq!(read.monitor_port, Some(8443));
+    }
+
+    #[test]
+    fn multi_host_policy_enforces_production_confirmation_and_read_only() {
+        let dev = Host {
+            name: "dev-1".into(),
+            environment: HostEnvironment::Development,
+            ..Host::default()
+        };
+        let prod = Host {
+            name: "prod-1".into(),
+            environment: HostEnvironment::Production,
+            ..Host::default()
+        };
+        let ro = Host {
+            name: "ro-1".into(),
+            read_only: true,
+            ..Host::default()
+        };
+
+        assert!(check_multi_host_policy(std::slice::from_ref(&dev), false).is_ok());
+        assert_eq!(
+            check_multi_host_policy(&[dev.clone(), prod.clone()], false),
+            Err(MultiHostPolicyError::ProductionConfirmationRequired(vec![
+                "prod-1".into()
+            ]))
+        );
+        assert!(check_multi_host_policy(&[dev.clone(), prod.clone()], true).is_ok());
+        assert_eq!(
+            check_multi_host_policy(&[prod, ro], true),
+            Err(MultiHostPolicyError::ReadOnlyHosts(vec!["ro-1".into()]))
+        );
     }
 }

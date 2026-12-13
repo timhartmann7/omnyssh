@@ -18,7 +18,7 @@
     onCancel
   }: {
     snippet: SnippetDto;
-    onExecute: (hostNames: string[], params: Record<string, string>) => void;
+    onExecute: (hostNames: string[], params: Record<string, string>, confirmProduction: boolean) => void;
     onCancel: () => void;
   } = $props();
 
@@ -42,6 +42,18 @@
   // One row per name, the first: the backend runs a name on its first host, so a
   // second row would only toggle along with it.
   const choices = $derived(firstOfEachName($hosts));
+  const selectedHosts = $derived(choices.filter((h) => selected.has(h.name)));
+  const selectedProduction = $derived(
+    selectedHosts.filter((h) => h.environment === 'production').map((h) => h.name)
+  );
+  const selectedReadOnly = $derived(
+    selectedHosts.filter((h) => h.readOnly).map((h) => h.name)
+  );
+  let productionConfirmed = $state(false);
+  $effect(() => {
+    void selectedProduction.join(',');
+    productionConfirmed = false;
+  });
 
   /** Focus the first param input on open for a keyboard-first run. */
   function autofocus(node: HTMLInputElement, active: boolean): void {
@@ -55,9 +67,15 @@
     selected = next;
   }
 
+  const canRun = $derived(
+    selected.size > 0 &&
+      selectedReadOnly.length === 0 &&
+      (selectedProduction.length === 0 || productionConfirmed)
+  );
+
   function run(): void {
-    if (selected.size === 0) return;
-    onExecute([...selected], { ...values });
+    if (!canRun) return;
+    onExecute([...selected], { ...values }, selectedProduction.length > 0 && productionConfirmed);
   }
 
   const field =
@@ -112,6 +130,32 @@
                 </span>
                 <StatusDot status={hostStatusDot($statuses.get(host.name))} />
                 <span class="min-w-0 flex-1 truncate font-medium">{host.name}</span>
+                {#if host.environment === 'production'}
+                  <span
+                    class="shrink-0 rounded bg-status-crit/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-crit"
+                  >
+                    PROD
+                  </span>
+                {:else if host.environment === 'staging'}
+                  <span
+                    class="shrink-0 rounded bg-status-warn/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-warn"
+                  >
+                    STAGING
+                  </span>
+                {:else if host.environment === 'development'}
+                  <span
+                    class="shrink-0 rounded bg-surface-inset px-1.5 py-0.5 text-[10px] font-medium uppercase text-muted"
+                  >
+                    DEV
+                  </span>
+                {/if}
+                {#if host.readOnly}
+                  <span
+                    class="shrink-0 rounded border border-status-warn/40 px-1.5 py-0.5 text-[10px] font-medium uppercase text-status-warn"
+                  >
+                    READ-ONLY
+                  </span>
+                {/if}
                 <span class="shrink-0 truncate font-mono text-xs {checked ? '' : 'text-faint'}">
                   {host.user}@{displayHostname(host.hostname, $streamerMode)}
                 </span>
@@ -121,11 +165,36 @@
         </ul>
       {/if}
     </div>
+
+    {#if selectedReadOnly.length > 0}
+      <div
+        role="alert"
+        class="rounded-lg border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-xs text-status-warn"
+      >
+        Read-only host(s) selected ({selectedReadOnly.join(', ')}). Deselect them to run this snippet.
+      </div>
+    {/if}
+
+    {#if selectedProduction.length > 0}
+      <div
+        role="alert"
+        class="space-y-2 rounded-lg border border-status-crit/40 bg-status-crit/10 px-3 py-2.5 text-xs"
+      >
+        <p class="font-semibold text-status-crit">
+          Production target{selectedProduction.length === 1 ? '' : 's'} selected:
+          <span class="font-mono">{selectedProduction.join(', ')}</span>
+        </p>
+        <label class="flex cursor-pointer items-center gap-2 text-fg">
+          <input type="checkbox" bind:checked={productionConfirmed} class="accent-current" />
+          <span>I confirm running “{snippet.name}” on these production host(s).</span>
+        </label>
+      </div>
+    {/if}
   </div>
 
   <footer class="flex justify-end gap-2 border-t border-default px-5 py-3">
     <Button variant="ghost" onclick={onCancel}>Cancel</Button>
-    <Button variant="primary" onclick={run} disabled={selected.size === 0}>
+    <Button variant="primary" onclick={run} disabled={!canRun}>
       Run on {selected.size} {selected.size === 1 ? 'host' : 'hosts'}
     </Button>
   </footer>

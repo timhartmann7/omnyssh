@@ -33,6 +33,7 @@ use tokio::sync::watch;
 use tokio::time;
 
 use crate::ssh::client::Host;
+use crate::ssh::host_key::{self, HostKeyDecision, RejectReason};
 use crate::ssh::identity::{self, IdentityError};
 use crate::ssh::known_hosts::{self, Verdict};
 use crate::ssh::password::{self, AskPassword, Method, NoAnswer, Prompt};
@@ -69,6 +70,9 @@ pub(crate) struct KnownHostsHandler {
     /// Whether this connection lends the local agent (`ssh -A`). Only a
     /// terminal's target does; any other gets its agent channels closed.
     lends_agent: bool,
+    /// Signals when `check_server_key` is paused waiting for the user to confirm
+    /// an unknown host key, so the handshake timeout extends to the prompt budget.
+    awaiting_host_key: watch::Sender<bool>,
     /// Dropped with the handler when the session ends, which wakes [`Link::ended`]
     /// and any agent channel still being carried. Only unix lends the agent, so
     /// elsewhere it is only ever dropped.
@@ -83,6 +87,7 @@ struct Link {
     rsa_sigs: Arc<Mutex<RsaSigs>>,
     new_key: Arc<Mutex<Option<String>>>,
     refusal: Arc<Mutex<Option<String>>>,
+    awaiting_host_key: watch::Receiver<bool>,
     /// Changes (to closed) once the session is over.
     ended: watch::Receiver<()>,
 }
@@ -208,33 +213,67 @@ impl client::Handler for KnownHostsHandler {
         let fingerprint = fingerprint(server_public_key);
         let refusal = match known_hosts::check(&self.host, self.port, server_public_key) {
             Verdict::Known => return Ok(true),
-            // Host not seen before — record the key (trust on first use) so a
-            // later key change is detected, then accept. Recording is
-            // best-effort: a connection must not fail just because
-            // known_hosts is unwritable.
+            // Host not seen before — pause before authentication and require explicit
+            // user confirmation with the host, key algorithm, and SHA-256 fingerprint.
+            // Fails closed if no interactive prompter is registered, if rejected, or on timeout.
             Verdict::Unknown => {
-                tracing::warn!(
-                    host = %self.host,
-                    port = self.port,
-                    "Accepting unknown host key for {} (Trust On First Use)", self.host
-                );
-                match known_hosts::learn(&self.host, self.port, server_public_key) {
-                    Ok(()) => tracing::info!(
-                        host = %self.host,
-                        port = self.port,
-                        "recorded new host key in known_hosts"
-                    ),
-                    Err(e) => tracing::warn!(
-                        host = %self.host,
-                        error = %e,
-                        "could not record host key in known_hosts"
-                    ),
+                let algorithm = server_public_key.algorithm().to_string();
+                self.awaiting_host_key.send_replace(true);
+                let decision =
+                    host_key::confirm_unknown(&self.host, self.port, &algorithm, &fingerprint)
+                        .await;
+                self.awaiting_host_key.send_replace(false);
+                match decision {
+                    Ok(HostKeyDecision::TrustAndSave) => {
+                        match known_hosts::learn(&self.host, self.port, server_public_key) {
+                            Ok(()) => tracing::info!(
+                                host = %self.host,
+                                port = self.port,
+                                "recorded user-confirmed host key in known_hosts"
+                            ),
+                            Err(e) => tracing::warn!(
+                                host = %self.host,
+                                error = %e,
+                                "could not record host key in known_hosts"
+                            ),
+                        }
+                        *self
+                            .new_key
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fingerprint);
+                        return Ok(true);
+                    }
+                    Ok(HostKeyDecision::TrustOnce) => {
+                        tracing::info!(
+                            host = %self.host,
+                            port = self.port,
+                            "user trusted unknown host key for this session only"
+                        );
+                        *self
+                            .new_key
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fingerprint);
+                        return Ok(true);
+                    }
+                    Ok(HostKeyDecision::Reject) | Err(RejectReason::UserRejected) => {
+                        format!(
+                            "Host key not trusted: connection to {} ({algorithm} {fingerprint}) was cancelled by the user",
+                            self.host
+                        )
+                    }
+                    Err(RejectReason::TimedOut) => {
+                        format!(
+                            "Host key confirmation timed out: {} ({algorithm} {fingerprint}) was not trusted",
+                            self.host
+                        )
+                    }
+                    Err(RejectReason::NoPrompter) => {
+                        format!(
+                            "Unknown host key for {} ({algorithm} {fingerprint}): explicit confirmation is required before connecting",
+                            self.host
+                        )
+                    }
                 }
-                *self
-                    .new_key
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fingerprint);
-                return Ok(true);
             }
             // A previously recorded key changed — refuse; possible MITM.
             Verdict::Changed {
@@ -963,16 +1002,50 @@ impl Dialed {
     }
 }
 
+/// Runs an SSH handshake with [`CONNECT_TIMEOUT`], extending the deadline to
+/// [`host_key::PROMPT_TIMEOUT`] only while `awaiting_host_key` is true so users
+/// have time to inspect and confirm an unknown server fingerprint.
+async fn handshake_with_timeout<F, T>(
+    fut: F,
+    awaiting_host_key: &watch::Receiver<bool>,
+) -> anyhow::Result<T>
+where
+    F: Future<Output = T>,
+{
+    tokio::pin!(fut);
+    let mut watch_rx = awaiting_host_key.clone();
+    let deadline = time::sleep(CONNECT_TIMEOUT);
+    tokio::pin!(deadline);
+    let mut extended = false;
+
+    loop {
+        tokio::select! {
+            res = &mut fut => return Ok(res),
+            _ = &mut deadline => {
+                if extended {
+                    return Err(anyhow!("SSH host-key confirmation timed out"));
+                }
+                return Err(anyhow!("SSH connection timed out (10 s)"));
+            }
+            changed = watch_rx.changed(), if !extended => {
+                if changed.is_ok() && *watch_rx.borrow() {
+                    extended = true;
+                    deadline.as_mut().reset(time::Instant::now() + host_key::PROMPT_TIMEOUT);
+                }
+            }
+        }
+    }
+}
+
 /// Opens a TCP connection to `host` and verifies its host key.
 async fn dial_direct(host: &Host, lends_agent: bool) -> anyhow::Result<Dialed> {
     let addr = format!("{}:{}", host.hostname, host.port);
     let (handler, link) = known_hosts_handler(host, lends_agent);
-    let handle = time::timeout(
-        CONNECT_TIMEOUT,
+    let handle = handshake_with_timeout(
         client::connect(client_config(host), addr, handler),
+        &link.awaiting_host_key,
     )
-    .await
-    .map_err(|_| anyhow!("SSH connection timed out (10 s)"))?
+    .await?
     .map_err(|e| link.connect_error(e))?;
     Ok(Dialed {
         handle,
@@ -1004,12 +1077,11 @@ async fn dial_tunnelled(
     .with_context(|| format!("open tunnel to {}:{}", host.hostname, host.port))?;
 
     let (handler, link) = known_hosts_handler(host, lends_agent);
-    let handle = time::timeout(
-        CONNECT_TIMEOUT,
+    let handle = handshake_with_timeout(
         client::connect_stream(client_config(host), channel.into_stream(), handler),
+        &link.awaiting_host_key,
     )
-    .await
-    .map_err(|_| anyhow!("SSH connection timed out (10 s)"))?
+    .await?
     .map_err(|e| link.connect_error(e))?;
     Ok(Dialed {
         handle,
@@ -1024,12 +1096,14 @@ async fn dial_tunnelled(
 /// tunnel, so `known_hosts` entries match what an `ssh -J` would record.
 fn known_hosts_handler(host: &Host, lends_agent: bool) -> (KnownHostsHandler, Link) {
     let (ended_tx, ended) = watch::channel(());
+    let (awaiting_tx, awaiting_rx) = watch::channel(false);
     let link = Link {
         hung_up: Arc::new(AtomicBool::new(false)),
         no_method: Arc::new(AtomicBool::new(false)),
         rsa_sigs: Arc::default(),
         new_key: Arc::new(Mutex::new(None)),
         refusal: Arc::new(Mutex::new(None)),
+        awaiting_host_key: awaiting_rx,
         ended,
     };
     let handler = KnownHostsHandler {
@@ -1041,6 +1115,7 @@ fn known_hosts_handler(host: &Host, lends_agent: bool) -> (KnownHostsHandler, Li
         new_key: Arc::clone(&link.new_key),
         refusal: Arc::clone(&link.refusal),
         lends_agent,
+        awaiting_host_key: awaiting_tx,
         ended: ended_tx,
     };
     (handler, link)

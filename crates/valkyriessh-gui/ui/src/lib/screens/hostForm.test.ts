@@ -133,6 +133,8 @@ describe('formFromHost', () => {
       localForwards: [],
       tunnelAutostart: false,
       forwardAgent: false,
+      environment: 'standard',
+      readOnly: false,
       monitorPort: undefined
     });
   });

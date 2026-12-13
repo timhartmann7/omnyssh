@@ -6473,7 +6473,7 @@ dependencies = [
 
 [[package]]
 name = "valkyriessh"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6493,7 +6493,7 @@ dependencies = [
 
 [[package]]
 name = "valkyriessh-core"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -6523,7 +6523,7 @@ dependencies = [
 
 [[package]]
 name = "valkyriessh-gui"
-version = "2.4.2"
+version = "2.5.0"
 dependencies = [
  "arboard",
  "chrono",

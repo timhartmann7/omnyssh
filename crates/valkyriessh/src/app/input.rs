@@ -23,6 +23,12 @@ impl App {
 
         let screen = self.state.read().await.screen.clone();
 
+        // Unknown SSH host-key confirmation sits above passphrase/password prompts
+        // so credentials are never entered before the server identity is verified.
+        if !self.view.host_key_prompts.is_empty() && !matches!(screen, Screen::Terminal) {
+            self.handle_host_key_key(key);
+            return Ok(None);
+        }
         // A passphrase prompt is modal everywhere but the terminal screen, whose
         // keys belong to the remote shell. It sits above the update popup too, so
         // a passphrase being typed never lands on an update button. Ctrl+C
@@ -248,6 +254,37 @@ impl App {
                 None
             }
             _ => None,
+        }
+    }
+
+    fn handle_host_key_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let decision = match key.code {
+            KeyCode::Enter
+            | KeyCode::Char('y')
+            | KeyCode::Char('Y')
+            | KeyCode::Char('s')
+            | KeyCode::Char('S') => {
+                Some(valkyriessh_core::ssh::host_key::HostKeyDecision::TrustAndSave)
+            }
+            KeyCode::Char('o') | KeyCode::Char('O') => {
+                Some(valkyriessh_core::ssh::host_key::HostKeyDecision::TrustOnce)
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                Some(valkyriessh_core::ssh::host_key::HostKeyDecision::Reject)
+            }
+            KeyCode::Char('c') if ctrl => {
+                Some(valkyriessh_core::ssh::host_key::HostKeyDecision::Reject)
+            }
+            _ => None,
+        };
+        if let Some(decision) = decision {
+            if let Some(prompt) = self.view.host_key_prompts.first() {
+                let _ = valkyriessh_core::ssh::host_key::answer(prompt.request_id, decision);
+            }
+            if !self.view.host_key_prompts.is_empty() {
+                self.view.host_key_prompts.remove(0);
+            }
         }
     }
 

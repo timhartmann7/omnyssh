@@ -236,6 +236,18 @@ pub struct PasswordRequired {
     pub new_host_key: Option<String>,
 }
 
+/// An unknown SSH host key was presented during handshake and requires explicit
+/// user trust confirmation before authentication proceeds.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct HostKeyVerificationRequired {
+    pub request_id: u64,
+    pub host: String,
+    pub port: u16,
+    pub algorithm: String,
+    pub fingerprint: String,
+}
+
 /// A background error surfaced to the user.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 pub struct Error {

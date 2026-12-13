@@ -203,6 +203,16 @@ pub enum CoreEvent {
         retry: bool,
         new_host_key: Option<String>,
     },
+    /// A connection encountered an unknown SSH host key and requires explicit user
+    /// confirmation before authentication proceeds. Frontends answer with
+    /// [`crate::ssh::host_key::answer`].
+    HostKeyVerificationRequired {
+        request_id: u64,
+        host: String,
+        port: u16,
+        algorithm: String,
+        fingerprint: String,
+    },
 
     // -----------------------------------------------------------------------
     // Update checker events

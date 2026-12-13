@@ -45,6 +45,7 @@
   import Modal from '$lib/components/Modal.svelte';
   import Sparkline from '$lib/components/Sparkline.svelte';
   import { metricHistory } from '$lib/stores/metrics';
+  import MetricHistoryModal from './MetricHistoryModal.svelte';
   import type { Status } from '$lib/theme';
   import {
     metricThresholds,
@@ -73,7 +74,8 @@
     | { kind: 'edit'; host: HostDto }
     | { kind: 'delete'; host: HostDto }
     | { kind: 'keySetup'; host: HostDto; rerun: boolean }
-    | { kind: 'thresholds'; host: HostDto };
+    | { kind: 'thresholds'; host: HostDto }
+    | { kind: 'history'; host: HostDto };
 
   let dialog = $state<Dialog | null>(null);
   let thresholdDraft = $state<Record<MetricKey, MetricThresholdRule>>({
@@ -712,6 +714,36 @@
               Password on
             </button>
           {/if}
+          {#if card.host.environment === 'production'}
+            <span
+              class="inline-flex shrink-0 items-center rounded bg-status-crit/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-crit"
+              title="Production environment (requires confirmation for multi-host snippets)"
+            >
+              PROD
+            </span>
+          {:else if card.host.environment === 'staging'}
+            <span
+              class="inline-flex shrink-0 items-center rounded bg-status-warn/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-warn"
+              title="Staging environment"
+            >
+              STAGING
+            </span>
+          {:else if card.host.environment === 'development'}
+            <span
+              class="inline-flex shrink-0 items-center rounded bg-surface-inset px-1.5 py-0.5 text-[10px] font-medium uppercase text-muted"
+              title="Development environment"
+            >
+              DEV
+            </span>
+          {/if}
+          {#if card.host.readOnly}
+            <span
+              class="inline-flex shrink-0 items-center rounded border border-status-warn/40 px-1.5 py-0.5 text-[10px] font-medium uppercase text-status-warn"
+              title="Read-only policy (blocks automated snippet runs)"
+            >
+              RO
+            </span>
+          {/if}
         </div>
 
         <div class="flex shrink-0 items-center gap-0.5">
@@ -730,6 +762,15 @@
             </button>
           {/if}
           {#if card.host.monitoring === 'ssh'}
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title="Metric history & alerts for {card.host.name}"
+              aria-label="Metric history & alerts for {card.host.name}"
+              onclick={() => (dialog = { kind: 'history', host: card.host })}
+            >
+              <Icon name="shield" size={13} />
+            </button>
             <button
               type="button"
               class="{iconBtn} {$metricThresholds[card.host.name]
@@ -995,6 +1036,8 @@
       </div>
     </div>
   </Modal>
+{:else if dialog?.kind === 'history'}
+  <MetricHistoryModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
 {:else if dialog?.kind === 'delete'}
   {@const host = dialog.host}
   <Modal label="Delete host" onClose={() => (dialog = null)}>

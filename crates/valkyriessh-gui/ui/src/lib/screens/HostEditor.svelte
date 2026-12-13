@@ -244,6 +244,41 @@
         <p class="text-xs text-faint">Checks the port only — no login, and no metrics on the card.</p>
       {/if}
 
+      <!-- Environment & safety policy (issue 16) -->
+      <div class="grid grid-cols-2 gap-3 border-t border-default pt-3.5">
+        <label class={label}>
+          <span>Environment</span>
+          <Select bind:value={fields.environment} class={field}>
+            <option value="standard">Standard</option>
+            <option value="development">Development</option>
+            <option value="staging">Staging</option>
+            <option value="production">Production</option>
+          </Select>
+        </label>
+        <div class="flex flex-col justify-end pb-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-muted">Read-only policy</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={fields.readOnly}
+              aria-label="Read-only policy"
+              onclick={() => (fields.readOnly = !fields.readOnly)}
+              class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {fields.readOnly
+                ? 'bg-status-warn'
+                : 'bg-surface-inset'}"
+            >
+              <span
+                class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {fields.readOnly
+                  ? 'left-[1.375rem]'
+                  : 'left-0.5'}"
+              ></span>
+            </button>
+          </div>
+          <p class="mt-1 text-[11px] text-faint">Blocks automated snippet runs on this host.</p>
+        </div>
+      </div>
+
       <div class="flex items-center justify-between gap-4 border-t border-default pt-3.5">
         <div class="min-w-0">
           <p class="text-sm text-fg">Forward SSH agent</p>

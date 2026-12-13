@@ -46,6 +46,10 @@ The script detects your OS and architecture and installs the latest desktop buil
 
 No account, no login screen, no telemetry. The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\.ssh\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` tunnels included.
 
+### Updating
+- **Desktop GUI:** Open **Settings → Check for updates** (or click the update banner when it appears) to download the latest installer directly from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest). On Windows, run the new `ValkyrieSSH-x86_64-setup.exe` over your existing install — your hosts, settings, thresholds, and saved tabs are preserved.
+- **macOS / Linux script:** Re-run `curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh` (add `-s -- --tui` for TUI).
+
 ---
 
 ## What it does

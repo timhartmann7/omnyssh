@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## 2.4.2 (2026-12-13)
+
+### Performance
+- **GPU-accelerated terminal rendering (`@xterm/addon-webgl`):** Loads WebGL on the active terminal tab (detaching cleanly when hidden so total WebGL contexts stay ≤ 1, with automatic DOM fallback on context loss) to eliminate UI slowdown during long sessions with heavy scrollback or TUI output.
+- **Reduced frontend reactivity churn:** Coalesces `syncScrolled` updates to at most one `requestAnimationFrame` per frame (skipping inactive tabs), replaces chained input write promises with a flat array queue, and skips no-op `metricHistory` updates on OS-info-only discovery polls.
+
+---
+
 ## 2.4.1 (2026-12-07)
 
 ### Bug Fixes

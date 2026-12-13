@@ -42,6 +42,7 @@ export function recordMetricHistory(hostName: string, sample: MetricsDto): void 
     ['GPU', sample.gpuPercent],
     ['VRAM', sample.vramPercent]
   ];
+  if (!pairs.some(([, val]) => val != null)) return;
   metricHistory.update((map) => {
     const nextMap = new Map(map);
     const prev = { ...(nextMap.get(hostName) ?? {}) };

@@ -10,6 +10,7 @@
   import type { Terminal } from '@xterm/xterm';
   import type { FitAddon } from '@xterm/addon-fit';
   import type { SearchAddon } from '@xterm/addon-search';
+  import type { WebglAddon } from '@xterm/addon-webgl';
   import { Channel } from '@tauri-apps/api/core';
   import { theme } from '$lib/stores/theme';
   import { xtermTheme } from '$lib/theme/terminalTheme';
@@ -75,22 +76,36 @@
   const ENCODER = new TextEncoder();
 
   // A large paste arrives as one onData; sending it as a single number[] would freeze
-  // the UI thread (§9). Split into bounded chunks and await each so paint yields between
-  // them; a serialization chain keeps all input strictly in order across events.
-  let writeChain: Promise<void> = Promise.resolve();
+  // the UI thread (§9). Split into bounded chunks and drain them sequentially via an
+  // array queue so long sessions never accumulate chained promise closures.
+  const inputQueue: Uint8Array[] = [];
+  let drainingInput = false;
   function sendInput(bytes: Uint8Array): void {
     if (termId == null || bytes.length === 0 || ended()) return;
-    writeChain = writeChain.then(async () => {
-      for (const chunk of chunkBytes(bytes)) {
-        if (destroyed || termId == null) return;
-        try {
-          await terminalWrite(termId, Array.from(chunk));
-        } catch {
-          // Stop this input on a write failure rather than sending a gapped stream.
-          return;
+    for (const chunk of chunkBytes(bytes)) {
+      inputQueue.push(chunk);
+    }
+    if (drainingInput) return;
+    drainingInput = true;
+    void (async () => {
+      try {
+        while (inputQueue.length > 0) {
+          if (destroyed || termId == null) {
+            inputQueue.length = 0;
+            return;
+          }
+          const chunk = inputQueue.shift()!;
+          try {
+            await terminalWrite(termId, Array.from(chunk));
+          } catch {
+            inputQueue.length = 0;
+            return;
+          }
         }
+      } finally {
+        drainingInput = false;
       }
-    });
+    })();
   }
 
   /** No dialog or palette holds the keyboard: keystrokes meant for a key passphrase
@@ -109,6 +124,9 @@
   let container: HTMLDivElement;
   let term: Terminal | undefined;
   let fitAddon: FitAddon | undefined;
+  let webglAddon: WebglAddon | undefined;
+  let WebglAddonCtor: (new () => WebglAddon) | undefined;
+  let webglUnsupported = false;
   let searchAddon = $state<SearchAddon | undefined>();
   let findOpen = $state(false);
   let findSeed = $state('');
@@ -122,12 +140,48 @@
   let fitScheduled = false;
   // The top-edge fade dissolves scrolled output into the top edge, but never the live
   // prompt: after `clear`/Ctrl+L the cursor homes to the top, so the fade must lift
-  // there (see terminalFade). Recomputed after every write too, since those resets
-  // move the viewport without firing onScroll.
+  // there (see terminalFade). Coalesced to at most once per animation frame so heavy
+  // output or scrolling never hammers Svelte reactivity.
   let scrolled = $state(false);
+  let scrollRaf: number | undefined;
   function syncScrolled(): void {
     const buf = term?.buffer.active;
-    scrolled = !!buf && shouldFadeTop(buf.viewportY, buf.baseY, buf.cursorY);
+    const next = !!buf && shouldFadeTop(buf.viewportY, buf.baseY, buf.cursorY);
+    if (next !== scrolled) scrolled = next;
+  }
+  function scheduleSyncScrolled(): void {
+    if (!active || scrollRaf !== undefined) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = undefined;
+      if (!destroyed) syncScrolled();
+    });
+  }
+
+  /** Attach GPU-accelerated WebGL renderer to the active tab, with automatic DOM
+   *  fallback if WebGL is unavailable or loses context. Detaching on inactive tabs
+   *  keeps total WebGL contexts at <= 1 regardless of how many tabs are open. */
+  function attachWebgl(): void {
+    if (!term || !WebglAddonCtor || webglAddon || webglUnsupported || destroyed) return;
+    try {
+      const addon = new WebglAddonCtor();
+      addon.onContextLoss(() => {
+        detachWebgl();
+      });
+      term.loadAddon(addon);
+      webglAddon = addon;
+    } catch {
+      webglUnsupported = true;
+    }
+  }
+
+  function detachWebgl(): void {
+    if (!webglAddon) return;
+    try {
+      webglAddon.dispose();
+    } catch {
+      // ignore if terminal already disposed
+    }
+    webglAddon = undefined;
   }
 
   // ── Copy & paste (PuTTY-style; see stores/clipboard) ──────────────────────────────
@@ -346,12 +400,14 @@
 
   onMount(() => {
     void (async () => {
-      const [{ Terminal }, { FitAddon }, { SearchAddon }] = await Promise.all([
+      const [{ Terminal }, { FitAddon }, { SearchAddon }, webglMod] = await Promise.all([
         import('@xterm/xterm'),
         import('@xterm/addon-fit'),
-        import('@xterm/addon-search')
+        import('@xterm/addon-search'),
+        import('@xterm/addon-webgl').catch(() => null)
       ]);
       if (destroyed) return;
+      WebglAddonCtor = webglMod?.WebglAddon;
 
       term = new Terminal({
         fontFamily: MONO,
@@ -371,7 +427,8 @@
       term.loadAddon(search);
       searchAddon = search;
       term.open(container);
-      term.onScroll(syncScrolled);
+      if (active) attachWebgl();
+      term.onScroll(scheduleSyncScrolled);
       term.onSelectionChange(() => {
         autoCopied = false;
         selectionChangedSinceDown = true;
@@ -414,7 +471,7 @@
           // A large first chunk travels asynchronously and can land after the exit.
           if (!ended()) sessions.setStatus(session.id, 'connected');
         }
-        term.write(new Uint8Array(msg as unknown as ArrayBuffer), syncScrolled);
+        term.write(new Uint8Array(msg as unknown as ArrayBuffer), scheduleSyncScrolled);
       };
 
       // Fit before opening so the remote PTY starts at the visible size.
@@ -510,6 +567,11 @@
 
   onDestroy(() => {
     destroyed = true;
+    if (scrollRaf !== undefined) {
+      cancelAnimationFrame(scrollRaf);
+      scrollRaf = undefined;
+    }
+    detachWebgl();
     themeUnsub?.();
     resizeObserver?.disconnect();
     window.removeEventListener('mouseup', onMouseUp);
@@ -534,7 +596,12 @@
   // which moves focus to the tab without changing `active`. The keyboard check runs
   // in the frame, since a dialog can open before it.
   $effect(() => {
-    if (!active) menu = null;
+    if (!active) {
+      menu = null;
+      detachWebgl();
+    } else if (ready) {
+      attachWebgl();
+    }
   });
 
   $effect(() => {

@@ -1,4 +1,4 @@
-# Contributing to OmnySSH
+# Contributing to ValkyrieSSH
 
 Thank you for your interest in contributing!  This document describes the
 development workflow, coding conventions, and review process.
@@ -76,7 +76,7 @@ cargo run -- --verbose
 
 # Release build
 cargo build --release
-./target/release/omny
+./target/release/valkyriessh
 ```
 
 During development you can use `cargo watch` to rebuild on every save:
@@ -192,7 +192,7 @@ size.
 
 ## 5. Commit style
 
-OmnySSH uses [Conventional Commits](https://www.conventionalcommits.org/).
+ValkyrieSSH uses [Conventional Commits](https://www.conventionalcommits.org/).
 
 ```
 <type>(<optional scope>): <short summary>
@@ -258,7 +258,7 @@ chore: bump ratatui to 0.29
 
 Please open a GitHub Issue with:
 
-- OmnySSH version (`omny --version`, or Settings in the desktop app)
+- ValkyrieSSH version (`valkyriessh --version`, or Settings in the desktop app)
 - OS and terminal emulator
 - Steps to reproduce
 - Expected behaviour vs. actual behaviour

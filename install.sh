@@ -283,9 +283,9 @@ install_man_page() {
     fi
 
     if mkdir -p "$MAN_DIR" 2>/dev/null && cp "$MAN_TMP" "$MAN_DIR/valkyriessh.1" 2>/dev/null; then
-        print_success "Man page installed. Run 'man omny' for documentation"
+        print_success "Man page installed. Run 'man valkyriessh' for documentation"
     elif [ "$IS_TERMUX" != "1" ] && sudo mkdir -p "$MAN_DIR" 2>/dev/null && sudo cp "$MAN_TMP" "$MAN_DIR/valkyriessh.1" 2>/dev/null; then
-        print_success "Man page installed. Run 'man omny' for documentation"
+        print_success "Man page installed. Run 'man valkyriessh' for documentation"
     else
         print_info "Man page installation skipped (optional)"
     fi
@@ -609,9 +609,9 @@ main() {
 
     print_info "Next steps:"
     if [ "$COMPONENTS" != "gui" ]; then
-        print_info "  1. Run 'omny' to start the terminal app"
+        print_info "  1. Run 'valkyriessh' to start the terminal app"
         print_info "  2. Configure your servers in $CONFIG_DIR"
-        print_info "  3. Check 'man omny' for documentation (Linux/macOS)"
+        print_info "  3. Check 'man valkyriessh' for documentation (Linux/macOS)"
     fi
     if [ "$COMPONENTS" = "gui" ] || [ "$COMPONENTS" = "both" ]; then
         print_info "  • Launch the ValkyrieSSH desktop app from your applications menu"

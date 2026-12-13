@@ -66,7 +66,7 @@ impl InstallMethod {
         match self {
             Self::Manual => None,
             Self::Homebrew => Some("brew upgrade omnyssh"),
-            Self::Cargo => Some("cargo install omnyssh --force"),
+            Self::Cargo => Some("cargo install valkyriessh --force"),
             Self::Nix => Some("nix profile upgrade omnyssh"),
         }
     }
@@ -235,7 +235,7 @@ fn verify_checksum(archive: &[u8], sums: &str, archive_name: &str) -> Result<()>
     Ok(())
 }
 
-/// Extracts the `omny` binary from a gzip-compressed tar archive.
+/// Extracts the `valkyriessh` binary from a gzip-compressed tar archive.
 fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
     let mut tar = Archive::new(GzDecoder::new(archive));
     for entry in tar.entries().context("invalid tar archive")? {
@@ -261,7 +261,7 @@ fn extract_binary(archive: &[u8]) -> Result<Vec<u8>> {
 fn install_binary(binary: &[u8]) -> Result<()> {
     let exe = std::env::current_exe().context("cannot locate current executable")?;
     let dir = exe.parent().context("executable has no parent directory")?;
-    let tmp = dir.join(format!(".omny-update-{}", std::process::id()));
+    let tmp = dir.join(format!(".valkyriessh-update-{}", std::process::id()));
 
     std::fs::write(&tmp, binary).with_context(|| format!("failed to write {}", tmp.display()))?;
 
@@ -287,7 +287,7 @@ fn binary_is_replaceable() -> bool {
     let Some(dir) = exe.parent() else {
         return false;
     };
-    let probe = dir.join(format!(".omny-update-probe-{}", std::process::id()));
+    let probe = dir.join(format!(".valkyriessh-update-probe-{}", std::process::id()));
     match std::fs::File::create(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);
@@ -309,15 +309,15 @@ mod tests {
     #[test]
     fn detects_install_method_from_path() {
         let cases = [
-            ("/home/u/.cargo/bin/omny", InstallMethod::Cargo),
+            ("/home/u/.cargo/bin/valkyriessh", InstallMethod::Cargo),
             (
-                "/opt/homebrew/Cellar/omnyssh/1.0.1/bin/omny",
+                "/opt/homebrew/Cellar/valkyriessh/2.4.1/bin/valkyriessh",
                 InstallMethod::Homebrew,
             ),
-            ("/usr/local/homebrew/bin/omny", InstallMethod::Homebrew),
-            ("/nix/store/abc-omnyssh-1.0.1/bin/omny", InstallMethod::Nix),
-            ("/usr/local/bin/omny", InstallMethod::Manual),
-            ("/home/u/bin/omny", InstallMethod::Manual),
+            ("/usr/local/homebrew/bin/valkyriessh", InstallMethod::Homebrew),
+            ("/nix/store/abc-valkyriessh-2.4.1/bin/valkyriessh", InstallMethod::Nix),
+            ("/usr/local/bin/valkyriessh", InstallMethod::Manual),
+            ("/home/u/bin/valkyriessh", InstallMethod::Manual),
         ];
         for (path, expected) in cases {
             assert_eq!(

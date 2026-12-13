@@ -37,6 +37,7 @@ vi.mock('$lib/bindings', () => {
       updateAvailable: channel('updateAvailable'),
       keyPassphraseRequired: channel('keyPassphraseRequired'),
       passwordRequired: channel('passwordRequired'),
+      hostKeyVerificationRequired: channel('hostKeyVerificationRequired'),
       error: channel('error')
     }
   };

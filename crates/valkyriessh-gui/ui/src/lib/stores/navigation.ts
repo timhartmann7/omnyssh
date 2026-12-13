@@ -23,14 +23,23 @@ export function spawnSession(kind: SessionKind, hostName: string, tmuxSession?: 
 }
 
 export function closeSession(id: number): void {
+  const wasInSplit =
+    workspaceLayout.get().mode !== 'single' &&
+    workspaceLayout.get().panes.slice(0, paneCount(workspaceLayout.get().mode)).includes(id);
   workspaceLayout.onSessionClosed(id);
   const active = get(activeEntity);
   if (active.kind === 'session' && active.id === id) {
-    const layout = workspaceLayout.get();
-    const count = paneCount(layout.mode);
-    const remaining = layout.panes.slice(0, count).find((pid): pid is number => pid !== null && pid !== id);
-    if (remaining !== undefined) {
-      activeEntity.activateSession(remaining);
+    if (wasInSplit) {
+      const layout = workspaceLayout.get();
+      const count = paneCount(layout.mode);
+      const remaining = layout.panes
+        .slice(0, count)
+        .find((pid): pid is number => pid !== null && pid !== id);
+      if (remaining !== undefined) {
+        activeEntity.activateSession(remaining);
+      } else {
+        activeEntity.selectDashboard();
+      }
     } else {
       activeEntity.selectDashboard();
     }

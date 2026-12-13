@@ -205,6 +205,7 @@ mod tests {
             forward_agent: false,
             environment: None,
             read_only: None,
+            default_tmux_session: None,
         }
     }
 

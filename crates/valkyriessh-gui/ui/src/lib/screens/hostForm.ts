@@ -10,6 +10,7 @@ import type {
   LocalForwardDto,
   MonitorModeDto
 } from '$lib/bindings';
+import { sanitizeTmuxSessionName } from './terminalReconnect';
 
 /** One port-forward row as typed: listen on `[address:]port` here, reach
  *  `remoteHost:remotePort` from the host. */
@@ -37,6 +38,7 @@ export interface HostFormFields {
   forwardAgent: boolean;
   environment: HostEnvironmentDto;
   readOnly: boolean;
+  defaultTmuxSession: string;
 }
 
 export function emptyForm(): HostFormFields {
@@ -57,7 +59,8 @@ export function emptyForm(): HostFormFields {
     tunnelAutostart: false,
     forwardAgent: false,
     environment: 'standard',
-    readOnly: false
+    readOnly: false,
+    defaultTmuxSession: ''
   };
 }
 
@@ -95,7 +98,8 @@ export function formFromHost(h: HostDto): HostFormFields {
     tunnelAutostart: h.tunnelAutostart,
     forwardAgent: h.forwardAgent,
     environment: h.environment ?? 'standard',
-    readOnly: h.readOnly ?? false
+    readOnly: h.readOnly ?? false,
+    defaultTmuxSession: h.defaultTmuxSession ?? ''
   };
 }
 
@@ -203,6 +207,18 @@ export function formToInput(f: HostFormFields): HostFormResult {
   const password = f.password.trim();
   const notes = f.notes.trim();
   const tags = splitCsv(f.tags);
+  const tmuxRaw = f.defaultTmuxSession.trim();
+  let defaultTmuxSession: string | undefined;
+  if (tmuxRaw !== '') {
+    const clean = sanitizeTmuxSessionName(tmuxRaw);
+    if (!clean) {
+      return {
+        ok: false,
+        error: 'Default tmux session must be 1–64 printable characters without line breaks'
+      };
+    }
+    defaultTmuxSession = clean;
+  }
   return {
     ok: true,
     input: {
@@ -221,7 +237,8 @@ export function formToInput(f: HostFormFields): HostFormResult {
       tunnelAutostart: f.tunnelAutostart && localForwards.length > 0,
       forwardAgent: f.forwardAgent,
       environment: f.environment,
-      readOnly: f.readOnly
+      readOnly: f.readOnly,
+      defaultTmuxSession
     }
   };
 }

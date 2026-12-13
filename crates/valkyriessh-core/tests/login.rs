@@ -33,6 +33,18 @@ fn isolate_home() {
         std::env::remove_var("SSH_AUTH_SOCK");
         #[cfg(unix)]
         refusing_agent(&home);
+        let (hk_tx, mut hk_rx) = tokio::sync::mpsc::channel(32);
+        valkyriessh_core::ssh::host_key::register_prompter(hk_tx);
+        std::thread::spawn(move || {
+            while let Some(evt) = hk_rx.blocking_recv() {
+                if let CoreEvent::HostKeyVerificationRequired { request_id, .. } = evt {
+                    let _ = valkyriessh_core::ssh::host_key::answer(
+                        request_id,
+                        valkyriessh_core::ssh::host_key::HostKeyDecision::TrustAndSave,
+                    );
+                }
+            }
+        });
     });
 }
 

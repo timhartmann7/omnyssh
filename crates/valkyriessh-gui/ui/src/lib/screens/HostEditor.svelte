@@ -279,6 +279,21 @@
         </div>
       </div>
 
+      <div class="space-y-1 border-t border-default pt-3.5">
+        <label class={label}>
+          <span>Default tmux session</span>
+          <input
+            bind:value={fields.defaultTmuxSession}
+            class={field}
+            placeholder="Optional, e.g. main"
+            aria-describedby="host-tmux-hint"
+          />
+        </label>
+        <p id="host-tmux-hint" class="text-xs text-faint">
+          Automatically attaches or creates this <span class="font-mono">tmux</span> session when opening a terminal, so running work survives app restarts.
+        </p>
+      </div>
+
       <div class="flex items-center justify-between gap-4 border-t border-default pt-3.5">
         <div class="min-w-0">
           <p class="text-sm text-fg">Forward SSH agent</p>

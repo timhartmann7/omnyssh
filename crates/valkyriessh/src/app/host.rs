@@ -288,6 +288,7 @@ impl HostForm {
             tags,
             environment: Default::default(),
             read_only: false,
+            default_tmux_session: None,
             notes,
             source,
             original_ssh_host: None,

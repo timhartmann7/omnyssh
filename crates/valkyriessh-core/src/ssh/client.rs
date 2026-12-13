@@ -147,6 +147,9 @@ pub struct Host {
     /// When true, blocks automated snippet/command execution against this host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// Optional default tmux session name to attach/create when opening a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tmux_session: Option<String>,
     /// Free-text notes about this host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -226,6 +229,7 @@ impl Default for Host {
             tags: Vec::new(),
             environment: HostEnvironment::default(),
             read_only: false,
+            default_tmux_session: None,
             notes: None,
             source: HostSource::default(),
             original_ssh_host: None,

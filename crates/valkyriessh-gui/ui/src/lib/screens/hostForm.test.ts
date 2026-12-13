@@ -135,6 +135,7 @@ describe('formFromHost', () => {
       forwardAgent: false,
       environment: 'standard',
       readOnly: false,
+      defaultTmuxSession: undefined,
       monitorPort: undefined
     });
   });

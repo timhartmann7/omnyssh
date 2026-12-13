@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { activeEntity } from './activeEntity';
+import { hosts } from './hosts';
 import { sessions, type Session, type SessionKind } from './sessions';
 import { paneCount, workspaceLayout } from './workspaceLayout';
 
@@ -8,7 +9,12 @@ import { paneCount, workspaceLayout } from './workspaceLayout';
 // closing the active session activates another visible split pane if one remains, or
 // falls back to the Dashboard so Content is never left pointing at a closed tab.
 export function spawnSession(kind: SessionKind, hostName: string, tmuxSession?: string): Session {
-  const session = sessions.spawn(kind, hostName, tmuxSession);
+  const effectiveTmux =
+    tmuxSession ??
+    (kind === 'terminal'
+      ? get(hosts).find((h) => h.name === hostName)?.defaultTmuxSession ?? undefined
+      : undefined);
+  const session = sessions.spawn(kind, hostName, effectiveTmux);
   if (kind === 'terminal') {
     workspaceLayout.onSessionActivated(session.id);
   }

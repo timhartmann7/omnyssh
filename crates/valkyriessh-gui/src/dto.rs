@@ -112,6 +112,8 @@ pub struct HostDto {
     pub environment: HostEnvironmentDto,
     #[serde(default)]
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tmux_session: Option<String>,
 }
 
 /// One `ssh -L` rule (tech-gui.md §4.1): listen on `bindAddress:bindPort` here and
@@ -174,6 +176,8 @@ pub struct HostInputDto {
     pub environment: Option<HostEnvironmentDto>,
     #[serde(default)]
     pub read_only: Option<bool>,
+    #[serde(default)]
+    pub default_tmux_session: Option<String>,
 }
 
 /// What this desktop allows the tray (tech-gui.md §4.2 `set_tray_behavior`): an icon
@@ -410,6 +414,7 @@ impl From<&Host> for HostDto {
             forward_agent: host.forward_agent,
             environment: host.environment.into(),
             read_only: host.read_only,
+            default_tmux_session: host.default_tmux_session.clone(),
         }
     }
 }
@@ -502,6 +507,7 @@ impl From<HostInputDto> for Host {
             forward_agent: dto.forward_agent,
             environment: dto.environment.map(Into::into).unwrap_or_default(),
             read_only: dto.read_only.unwrap_or(false),
+            default_tmux_session: non_empty(dto.default_tmux_session),
             key_setup_date: None,
             password_auth_disabled: None,
         }
@@ -791,6 +797,7 @@ mod tests {
             forward_agent: false,
             environment: None,
             read_only: None,
+            default_tmux_session: None,
         }
     }
 
@@ -849,6 +856,7 @@ mod tests {
             forward_agent: false,
             environment: None,
             read_only: None,
+            default_tmux_session: None,
         });
         assert!(host.identity_file.is_none());
         assert!(host.password.is_none());

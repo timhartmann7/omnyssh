@@ -29,6 +29,22 @@ fn setup() -> &'static Path {
             let home = tempfile::tempdir().expect("tempdir").keep();
             std::env::set_var("HOME", &home);
             std::env::set_var("USERPROFILE", &home);
+            let (hk_tx, mut hk_rx) = tokio::sync::mpsc::channel(32);
+            valkyriessh_core::ssh::host_key::register_prompter(hk_tx);
+            std::thread::spawn(move || {
+                while let Some(evt) = hk_rx.blocking_recv() {
+                    if let valkyriessh_core::event::CoreEvent::HostKeyVerificationRequired {
+                        request_id,
+                        ..
+                    } = evt
+                    {
+                        let _ = valkyriessh_core::ssh::host_key::answer(
+                            request_id,
+                            valkyriessh_core::ssh::host_key::HostKeyDecision::TrustAndSave,
+                        );
+                    }
+                }
+            });
             let socket = home.join("agent.sock");
             // The agent lives as long as its command, which waits on a pipe that
             // closes when this process exits.

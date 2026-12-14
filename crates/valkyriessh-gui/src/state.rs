@@ -676,11 +676,46 @@ impl GuiState {
 
     /// Cancel one queue item (user cancel); active items become `Cancelled`, queued
     /// ones are dropped. Returns false for unknown/finished ids.
+    ///
+    /// A dropped queued item will never receive a completion, so its routing
+    /// bookkeeping is released here (#35) — a stray transfer id then routes to nothing
+    /// instead of into a dead queue entry. An active item keeps its mappings until its
+    /// late report arrives; the core retains it until then.
     pub fn cancel_queue_item(&self, item_id: u64) -> bool {
-        self.queue
+        let mut queue = self.queue.lock().expect("queue lock poisoned");
+        // `is_pending` items are the ones `cancel` deletes outright (queued / awaiting
+        // retry); only those never reached the manager and owe no completion.
+        let discarded = queue
+            .items()
+            .iter()
+            .any(|i| i.id == item_id && i.is_pending());
+        let removed = queue.cancel(item_id);
+        drop(queue);
+        if removed && discarded {
+            self.release_queue_routing(item_id);
+        }
+        removed
+    }
+
+    /// Drop every routing entry that points at `item_id` — the transfer→item mapping and
+    /// the transfer-owner entry — for an item discarded before it was ever dispatched
+    /// (#35). The transfer ids themselves stay consumed; only the maps shrink.
+    pub fn release_queue_routing(&self, item_id: u64) {
+        let transfer_ids: Vec<TransferId> = self
+            .queue_item_of_transfer
             .lock()
-            .expect("queue lock poisoned")
-            .cancel(item_id)
+            .expect("queue_item_of_transfer lock poisoned")
+            .iter()
+            .filter(|(_, mapped)| **mapped == item_id)
+            .map(|(transfer_id, _)| *transfer_id)
+            .collect();
+        for transfer_id in transfer_ids {
+            self.queue_item_of_transfer
+                .lock()
+                .expect("queue_item_of_transfer lock poisoned")
+                .remove(&transfer_id);
+            self.release_transfer(transfer_id);
+        }
     }
 
     /// Report the outcome of a finished transfer back into the queue (issue #12):
@@ -912,6 +947,121 @@ mod tests {
             1,
             "the owner map is back to baseline"
         );
+    }
+
+    /// Cancelling a *queued* item deletes it from the queue; no completion will ever
+    /// arrive for its transfer id, so both routing maps must be released (#35). An
+    /// unrelated item's mappings survive.
+    #[test]
+    fn cancel_queued_item_releases_its_routing_bookkeeping() {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+
+        // Two items on one session, registered exactly like `enqueue_transfer` does.
+        let keep_transfer = state.next_transfer(3);
+        let keep_item = {
+            let mut q = state.queue.lock().unwrap();
+            let id = q.enqueue(
+                3,
+                "dl a".into(),
+                TransferDirection::Download,
+                "/r/a".into(),
+                "/l/a".into(),
+            );
+            state.register_queue_item(id, keep_transfer);
+            id
+        };
+        let dropped_transfer = state.next_transfer(3);
+        let dropped_item = {
+            let mut q = state.queue.lock().unwrap();
+            let id = q.enqueue(
+                3,
+                "dl b".into(),
+                TransferDirection::Download,
+                "/r/b".into(),
+                "/l/b".into(),
+            );
+            state.register_queue_item(id, dropped_transfer);
+            id
+        };
+
+        assert!(state.cancel_queue_item(dropped_item));
+        assert_eq!(state.queue_item_for_transfer(dropped_transfer), None);
+        assert_eq!(state.transfer_session(dropped_transfer), None);
+        // The surviving item's routing is untouched.
+        assert_eq!(
+            state.queue_item_for_transfer(keep_transfer),
+            Some(keep_item)
+        );
+        assert_eq!(state.transfer_session(keep_transfer), Some(3));
+    }
+
+    /// The stall regression (#35): a cancelled active item survives `clear_finished`
+    /// while in flight, and its late completion still routes — the session's next item
+    /// is handed back for dispatch instead of being stranded in the queue.
+    #[test]
+    fn cancelled_active_item_survives_clear_and_its_late_report_advances() {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+
+        let active_transfer = state.next_transfer(5);
+        let active_item = {
+            let mut q = state.queue.lock().unwrap();
+            let id = q.enqueue(
+                5,
+                "dl a".into(),
+                TransferDirection::Download,
+                "/r/a".into(),
+                "/l/a".into(),
+            );
+            state.register_queue_item(id, active_transfer);
+            id
+        };
+        let next_transfer = state.next_transfer(5);
+        let next_item = {
+            let mut q = state.queue.lock().unwrap();
+            let id = q.enqueue(
+                5,
+                "dl b".into(),
+                TransferDirection::Download,
+                "/r/b".into(),
+                "/l/b".into(),
+            );
+            state.register_queue_item(id, next_transfer);
+            id
+        };
+
+        // Activate A (mirrors `enqueue_transfer`'s dispatch), then cancel it while active.
+        let activated = state
+            .queue
+            .lock()
+            .unwrap()
+            .activate_next(5)
+            .expect("slot free");
+        assert_eq!(activated, active_item);
+        assert!(state.cancel_queue_item(active_item));
+        // The cancelled item keeps its routing until its late report (#35).
+        assert_eq!(
+            state.queue_item_for_transfer(active_transfer),
+            Some(active_item)
+        );
+
+        // History clear must not drop the in-flight cancelled item.
+        state.clear_finished_transfers();
+        assert!(state
+            .queue
+            .lock()
+            .unwrap()
+            .items()
+            .iter()
+            .any(|i| i.id == active_item));
+
+        // The late completion arrives: it routes, clears the marker, and hands B back.
+        let (item, transfer_id) = state
+            .report_queue_item(active_item, Ok(()))
+            .expect("the session's queue keeps moving");
+        assert_eq!(item.id, next_item);
+        assert_eq!(transfer_id, next_transfer);
     }
 
     /// The delete path against an unknown session reports Err and releases the transfer

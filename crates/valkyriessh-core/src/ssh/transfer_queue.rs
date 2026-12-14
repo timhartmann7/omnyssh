@@ -65,6 +65,13 @@ pub struct QueueItem {
     pub max_attempts: u32,
     /// Error message of the latest failed attempt, if any.
     pub last_error: Option<String>,
+    /// True from the moment [`TransferQueue::activate_next`] dispatches this item until
+    /// [`TransferQueue::report`] processes its completion (#35). An in-flight item —
+    /// including one the user just cancelled while active — still owes a `SftpOpDone`,
+    /// so [`TransferQueue::clear_finished`] must retain it; dropping it early makes the
+    /// late completion unroutable and stalls the session's queue.
+    #[serde(default)]
+    pub in_flight: bool,
 }
 
 impl QueueItem {
@@ -88,6 +95,7 @@ impl QueueItem {
             attempt: 0,
             max_attempts: 3,
             last_error: None,
+            in_flight: false,
         }
     }
 
@@ -168,6 +176,7 @@ impl TransferQueue {
             .iter_mut()
             .find(|i| i.session_id == session_id && i.is_pending())?;
         item.state = TransferState::Active;
+        item.in_flight = true;
         Some(item.id)
     }
 
@@ -186,8 +195,19 @@ impl TransferQueue {
                 .iter_mut()
                 .find(|i| i.id == id && i.state == TransferState::Active)
             else {
+                // A user-cancelled active item still owes its completion (#35). When that
+                // late report finally arrives, drop the in-flight marker so a later
+                // `clear_finished` may remove it; the state stays `Cancelled`.
+                if let Some(item) = self
+                    .items
+                    .iter_mut()
+                    .find(|i| i.id == id && i.state == TransferState::Cancelled && i.in_flight)
+                {
+                    item.in_flight = false;
+                }
                 return TransferState::Cancelled;
             };
+            item.in_flight = false;
             match result {
                 Ok(()) => item.state = TransferState::Done,
                 Err(msg) => {
@@ -239,9 +259,14 @@ impl TransferQueue {
     }
 
     /// Remove finished items (`Done`/`Cancelled`) from history.
+    ///
+    /// Items still in flight (#35) are retained even when terminal: a cancelled active
+    /// transfer has not reported yet, and its item must stay routable so the late
+    /// completion can advance the session's queue instead of stalling it.
     pub fn clear_finished(&mut self) {
-        self.items
-            .retain(|i| !matches!(i.state, TransferState::Done | TransferState::Cancelled));
+        self.items.retain(|i| {
+            !matches!(i.state, TransferState::Done | TransferState::Cancelled) || i.in_flight
+        });
     }
 
     /// True when no item is queued or awaiting retry (finished items may remain).
@@ -399,6 +424,36 @@ mod tests {
         assert_eq!(q.items()[0].state, TransferState::Cancelled);
         // Cancelling a finished item reports false.
         assert!(!q.cancel(id));
+    }
+
+    /// A cancelled active item still owes its completion (#35): `clear_finished` must
+    /// retain it until the late report arrives, and only then may it be dropped — while
+    /// the session's queue keeps moving to the next item.
+    #[test]
+    fn clear_finished_keeps_in_flight_cancelled_until_report() {
+        let mut q = queue_with_two();
+        let a = q.activate_next(1).unwrap();
+        // User cancels A while it is active: state becomes Cancelled, but the manager
+        // still owes its completion — the item stays in flight.
+        assert!(q.cancel(a));
+        q.clear_finished();
+        // A survives; B is untouched and not in flight.
+        assert_eq!(q.items().len(), 2);
+        let item_a = q.items().iter().find(|i| i.id == a).expect("A retained");
+        assert_eq!(item_a.state, TransferState::Cancelled);
+        assert!(item_a.in_flight);
+
+        // The late completion arrives: the in-flight marker clears, state stays Cancelled.
+        assert_eq!(q.report(a, Ok(())), TransferState::Cancelled);
+        let item_a = q.items().iter().find(|i| i.id == a).expect("A still here");
+        assert!(!item_a.in_flight);
+
+        // Now A is droppable and the session slot is free for B.
+        q.clear_finished();
+        assert_eq!(q.items().len(), 1);
+        assert_eq!(q.items()[0].id, 1);
+        assert_eq!(q.activate_next(1), Some(1));
+        assert!(q.items()[0].in_flight);
     }
 
     #[test]

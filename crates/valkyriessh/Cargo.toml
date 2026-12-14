@@ -21,7 +21,7 @@ path = "src/main.rs"
 valkyriessh-core = { path = "../valkyriessh-core", version = "2.5.0" }
 
 # TUI
-ratatui = "0.29"
+ratatui = "0.30"
 crossterm = "0.28"
 unicode-width = "0.2"
 

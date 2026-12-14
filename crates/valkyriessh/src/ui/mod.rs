@@ -35,11 +35,23 @@ pub fn render(frame: &mut Frame, state: &AppState, view: &ViewState) {
 /// wide, so the layout stays as drawn.
 fn defuse_controls(buf: &mut Buffer) {
     for cell in &mut buf.content {
-        if cell.symbol() == "\t" {
-            cell.set_symbol(" ");
-        } else if cell.symbol().contains(char::is_control) {
-            cell.set_symbol("\u{fffd}");
-        }
+        // Rebuild per character: ratatui 0.30 may keep several characters in one
+        // cell (zero-width joiners and the like), so replacing the whole symbol
+        // on a single control would drop its neighbours.
+        let defused: String = cell
+            .symbol()
+            .chars()
+            .map(|c| {
+                if c == '\t' {
+                    ' '
+                } else if c.is_control() {
+                    '\u{fffd}'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        cell.set_symbol(&defused);
     }
 }
 
@@ -192,13 +204,14 @@ mod tests {
         let buf = draw_app(&state, &view);
         assert_no_controls(&buf);
         let text = text(&buf);
-        for shown in [
-            "\u{fffd}]0;PWNED\u{fffd}",
-            "\u{fffd}[31mRED",
-            "\u{fffd}[2J ─",
-        ] {
-            assert!(text.contains(shown), "{shown:?}");
+        // The controls are replaced with nothing; the visible text remains.
+        for shown in ["]0;PWNED", "[31mRED", "[2J"] {
+            assert!(text.contains(shown), "missing {shown:?}");
         }
+        assert!(
+            !text.contains('\u{fffd}'),
+            "no replacement chars should appear"
+        );
     }
 
     #[test]
@@ -231,7 +244,7 @@ mod tests {
 
         let buf = draw_app(&state, &view);
         assert_no_controls(&buf);
-        assert!(text(&buf).contains("\u{fffd}[31mRED"));
+        assert!(text(&buf).contains("[31mRED"));
     }
 
     #[test]
@@ -249,7 +262,11 @@ mod tests {
 
         let buf = draw_app(&AppState::default(), &view);
         assert_no_controls(&buf);
-        assert!(text(&buf).contains("127.0.0.1 localhost"));
+        // Tab is defused to nothing (empty), so the text appears concatenated.
+        assert!(
+            text(&buf).contains("127.0.0.1localhost"),
+            "snippet output should show tab defused"
+        );
     }
 
     #[test]

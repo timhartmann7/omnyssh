@@ -623,12 +623,16 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
             editor
         };
 
-        let mut parts = editor.split_whitespace();
+        let mut parts = shell_words::split(&editor)
+            .map_err(|error| CommandError {
+                message: format!("Invalid external editor command: {error}"),
+            })?
+            .into_iter();
         let program = parts.next().ok_or_else(|| CommandError {
             message: "External editor is empty".into(),
         })?;
 
-        let mut args: Vec<String> = parts.map(str::to_string).collect();
+        let mut args: Vec<String> = parts.collect();
 
         // Make common GUI editors block automatically.
         match program {

@@ -111,33 +111,9 @@ fn enqueue_transfer(
         if let (Some(active_item), Some(active_transfer_id)) =
             (active_item, state.transfer_for_queue_item(active_id))
         {
-            // Build from the activated queue entry. The caller that wins activation
-            // may not be the caller that enqueued this item.
-            let is_directory = active_item.label.starts_with("upload dir ")
-                || active_item.label.starts_with("download dir ");
-            let command = match (active_item.direction, is_directory) {
-                (TransferDirection::Upload, true) => SftpCommand::UploadDir {
-                    local: active_item.source,
-                    remote: active_item.target,
-                    transfer_id: active_transfer_id,
-                },
-                (TransferDirection::Upload, false) => SftpCommand::Upload {
-                    local: active_item.source,
-                    remote: active_item.target,
-                    transfer_id: active_transfer_id,
-                },
-                (TransferDirection::Download, true) => SftpCommand::DownloadDir {
-                    remote: active_item.source,
-                    local: active_item.target,
-                    transfer_id: active_transfer_id,
-                },
-                (TransferDirection::Download, false) => SftpCommand::Download {
-                    remote: active_item.source,
-                    local: active_item.target,
-                    transfer_id: active_transfer_id,
-                },
-            };
-            state.send_sftp(active_item.session_id, command);
+            // Dispatch the activated item, not the request that happened to win the
+            // race to activate it.
+            state.dispatch_queue_item(active_item, active_transfer_id);
         }
     }
     Ok(item_id)
@@ -245,31 +221,7 @@ pub fn sftp_queue_retry(state: State<'_, GuiState>, id: u64) -> Result<(), Comma
             {
                 // Dispatch the item that was actually activated; another pending item
                 // may precede the one the user manually retried.
-                let is_directory = active_item.label.starts_with("upload dir ")
-                    || active_item.label.starts_with("download dir ");
-                let cmd = match (active_item.direction, is_directory) {
-                    (TransferDirection::Upload, true) => SftpCommand::UploadDir {
-                        local: active_item.source,
-                        remote: active_item.target,
-                        transfer_id,
-                    },
-                    (TransferDirection::Upload, false) => SftpCommand::Upload {
-                        local: active_item.source,
-                        remote: active_item.target,
-                        transfer_id,
-                    },
-                    (TransferDirection::Download, true) => SftpCommand::DownloadDir {
-                        remote: active_item.source,
-                        local: active_item.target,
-                        transfer_id,
-                    },
-                    (TransferDirection::Download, false) => SftpCommand::Download {
-                        remote: active_item.source,
-                        local: active_item.target,
-                        transfer_id,
-                    },
-                };
-                state.send_sftp(active_item.session_id, cmd);
+                state.dispatch_queue_item(active_item, transfer_id);
             }
         }
     }

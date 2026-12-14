@@ -133,8 +133,20 @@
   // cancelled drag saves nothing. It holds hosts, not names, which can repeat; raw, since
   // a deep proxy would break the identity match.
   let frozen = $state.raw<HostDto[] | null>(null);
+  let showHidden = $state(false);
   const keyOf = $derived(orderKeys($hosts));
-  const visibleCards = $derived(onScreen(filterHosts($serverCards, query)));
+  const hiddenSet = $derived(new Set($dashboardView.hiddenHosts));
+  const hiddenCount = $derived($serverCards.filter((c) => hiddenSet.has(c.host.name)).length);
+  const visibleCards = $derived.by(() => {
+    const base = filterHosts($serverCards, query).filter((c) => {
+      if (!showHidden && hiddenSet.has(c.host.name)) return false;
+      if ($dashboardView.onlineOnly && (c.offline || c.overall === 'off' || c.overall === 'unknown')) {
+        return false;
+      }
+      return true;
+    });
+    return onScreen(base);
+  });
   const groups = $derived($dashboardView.groupByTag ? groupByTag(visibleCards) : []);
 
   function onScreen(cards: ServerCard[]): ServerCard[] {
@@ -149,7 +161,12 @@
   let viewOpen = $state(false);
   let viewButton = $state<HTMLButtonElement>();
   let viewPanel = $state<HTMLElement>();
-  const viewChanged = $derived($dashboardView.groupByTag || $dashboardView.sort !== 'custom');
+  const viewChanged = $derived(
+    $dashboardView.groupByTag ||
+      $dashboardView.sort !== 'custom' ||
+      $dashboardView.onlineOnly ||
+      hiddenCount > 0
+  );
 
   const SORTS: { id: CardSort; label: string }[] = [
     { id: 'custom', label: 'Custom' },
@@ -557,6 +574,52 @@
                 ></span>
               </button>
             </div>
+            <div class="flex items-center justify-between gap-4 border-t border-default pt-4">
+              <div class="min-w-0">
+                <p class="text-sm">Online only</p>
+                <p class="text-xs text-muted">Hide offline and connecting hosts.</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={$dashboardView.onlineOnly}
+                aria-label="Online only"
+                onclick={() => dashboardView.toggleOnlineOnly()}
+                class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {$dashboardView.onlineOnly
+                  ? 'bg-accent'
+                  : 'bg-surface-inset'}"
+              >
+                <span
+                  class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {$dashboardView.onlineOnly
+                    ? 'left-[1.375rem]'
+                    : 'left-0.5'}"
+                ></span>
+              </button>
+            </div>
+            {#if hiddenCount > 0}
+              <div class="flex items-center justify-between gap-2 border-t border-default pt-4 text-xs">
+                <span class="text-muted">{hiddenCount} hidden host{hiddenCount === 1 ? '' : 's'}</span>
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="text-accent hover:underline"
+                    onclick={() => (showHidden = !showHidden)}
+                  >
+                    {showHidden ? 'Re-hide' : 'Show'}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-muted hover:text-fg"
+                    onclick={() => {
+                      showHidden = false;
+                      dashboardView.unhideAllHosts();
+                    }}
+                  >
+                    Unhide all
+                  </button>
+                </div>
+              </div>
+            {/if}
             <div class="border-t border-default pt-4">
               <p id="dashboard-sort-label" class="mb-2 text-sm">Sort</p>
               <div
@@ -822,6 +885,19 @@
           <button
             type="button"
             class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+            title={hiddenSet.has(card.host.name)
+              ? `Unhide ${card.host.name} on dashboard`
+              : `Hide ${card.host.name} from dashboard`}
+            aria-label={hiddenSet.has(card.host.name)
+              ? `Unhide ${card.host.name}`
+              : `Hide ${card.host.name}`}
+            onclick={() => dashboardView.toggleHiddenHost(card.host.name)}
+          >
+            <Icon name="eye" size={13} />
+          </button>
+          <button
+            type="button"
+            class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
             title="Edit {card.host.name}"
             aria-label="Edit {card.host.name}"
             onclick={() => (dialog = { kind: 'edit', host: card.host })}
@@ -996,6 +1072,7 @@
     initial={formFromHost(host)}
     previousName={host.name}
     imported={host.source === 'sshConfig'}
+    hasKey={host.hasKey}
     onSubmit={submit}
     onCancel={() => (dialog = null)}
   />

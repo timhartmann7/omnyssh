@@ -19,6 +19,10 @@ interface DashboardView {
   sort: CardSort;
   /** Hosts in the custom order, as `orderKeys` names them. */
   order: string[];
+  /** Show only currently online (connected) hosts (upstream issue 147). */
+  onlineOnly: boolean;
+  /** Individual host names hidden from the dashboard grid (upstream issue 147). */
+  hiddenHosts: string[];
 }
 
 const SORTS: readonly CardSort[] = ['custom', 'name', 'status'];
@@ -33,7 +37,9 @@ function parseView(raw: unknown): DashboardView {
     groupByTag: typeof v.groupByTag === 'boolean' ? v.groupByTag : false,
     collapsed: strings(v.collapsed),
     sort: SORTS.find((s) => s === v.sort) ?? 'custom',
-    order: strings(v.order)
+    order: strings(v.order),
+    onlineOnly: typeof v.onlineOnly === 'boolean' ? v.onlineOnly : false,
+    hiddenHosts: strings(v.hiddenHosts)
   };
 }
 
@@ -100,6 +106,21 @@ function createDashboardView() {
     setSort: (sort: CardSort) => apply({ ...current, sort }, true),
     /** Store a custom order, which is then what the dashboard shows. */
     setOrder: (order: string[]) => apply({ ...current, sort: 'custom', order }, true),
+    /** Toggle filtering the dashboard to only online (connected) hosts. */
+    toggleOnlineOnly: () => apply({ ...current, onlineOnly: !current.onlineOnly }, true),
+    /** Hide or unhide an individual host on the dashboard. */
+    toggleHiddenHost: (hostName: string) =>
+      apply(
+        {
+          ...current,
+          hiddenHosts: current.hiddenHosts.includes(hostName)
+            ? current.hiddenHosts.filter((h) => h !== hostName)
+            : [...current.hiddenHosts, hostName]
+        },
+        true
+      ),
+    /** Restore all hidden hosts to the dashboard grid. */
+    unhideAllHosts: () => apply({ ...current, hiddenHosts: [] }, true),
     /** Reconcile with the canonical tauri-plugin-store value (called from the layout's onMount). */
     async hydrate(): Promise<void> {
       try {

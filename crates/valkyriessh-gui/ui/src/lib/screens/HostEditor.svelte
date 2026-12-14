@@ -17,6 +17,7 @@
     initial,
     previousName,
     imported = false,
+    hasKey = false,
     onSubmit,
     onCancel
   }: {
@@ -25,6 +26,8 @@
     previousName?: string;
     /** Editing an `~/.ssh/config` import, so the save is an adoption — say so. */
     imported?: boolean;
+    /** Whether an SSH identity file is already configured backend-side (upstream issue 167). */
+    hasKey?: boolean;
     onSubmit: (input: HostInputDto, previousName: string | undefined) => Promise<void>;
     onCancel: () => void;
   } = $props();
@@ -182,14 +185,28 @@
         </label>
       </div>
 
-      <label class={label}>
-        <span>Identity file</span>
-        <input
-          bind:value={fields.identityFile}
-          class="{field} font-mono"
-          placeholder={secretHint ?? '~/.ssh/id_ed25519'}
-        />
-      </label>
+      <div class="space-y-1">
+        <label class={label}>
+          <span class="flex items-center justify-between gap-2">
+            <span>Identity file</span>
+            {#if hasKey}
+              <span class="rounded bg-status-ok/15 px-1.5 py-0.5 text-[10px] font-medium text-status-ok">
+                Key configured
+              </span>
+            {/if}
+          </span>
+          <input
+            bind:value={fields.identityFile}
+            class="{field} font-mono"
+            placeholder={hasKey ? 'Configured key kept if left blank' : secretHint ?? '~/.ssh/id_ed25519'}
+          />
+        </label>
+        {#if hasKey && !fields.identityFile.trim()}
+          <p class="text-xs text-faint">
+            This host already has a private key configured (path kept backend-side for security). Enter a new path above only if you want to replace it.
+          </p>
+        {/if}
+      </div>
 
       <label class={label}>
         <span>Password</span>

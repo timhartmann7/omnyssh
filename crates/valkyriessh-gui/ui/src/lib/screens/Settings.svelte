@@ -7,6 +7,12 @@
   import type { UpdateConfigDto } from '#lib/bindings';
   import { Surface, Icon } from '#lib/theme';
   import { theme } from '#lib/stores/theme';
+  import {
+    FONT_PRESETS,
+    MAX_TERMINAL_FONT_SIZE,
+    MIN_TERMINAL_FONT_SIZE,
+    terminalFont
+  } from '#lib/stores/terminalFont';
   import { streamerMode } from '#lib/stores/streamer';
   import { refreshInterval, REFRESH_OPTIONS } from '#lib/stores/settings';
   import { traySupport, trayBehavior } from '#lib/stores/tray';
@@ -169,6 +175,83 @@ async function saveGeneral() {
           >
             <span class="flex items-center gap-1.5"><Icon name="moon" size={14} /> Dark</span>
           </button>
+        </div>
+      </div>
+    </Surface>
+
+    <!-- Terminal font family & size (upstream issues 121 and 156) -->
+    <Surface class="p-5">
+      <div class="mb-3 flex items-center justify-between gap-4">
+        <h2 class="text-sm font-semibold">Terminal font</h2>
+        <button
+          type="button"
+          class="text-xs text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          onclick={() => terminalFont.reset()}
+        >
+          Reset defaults
+        </button>
+      </div>
+      <div class="space-y-4">
+        <div class="space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-sm">Font family</p>
+              <p class="text-xs text-muted">
+                Any installed monospace font name (Nerd Font icon fallbacks stay active).
+              </p>
+            </div>
+            <input
+              type="text"
+              value={$terminalFont.fontFamily}
+              placeholder="Default system monospace"
+              aria-label="Terminal font family"
+              class="w-56 rounded-lg bg-surface-inset px-3 py-1.5 font-mono text-xs text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus placeholder:text-faint"
+              onchange={(e) => terminalFont.setFontFamily((e.currentTarget as HTMLInputElement).value)}
+            />
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            {#each FONT_PRESETS as preset (preset.label)}
+              <button
+                type="button"
+                class="rounded-full px-2.5 py-0.5 text-xs transition {$terminalFont.fontFamily === preset.value
+                  ? 'bg-accent text-accent-fg'
+                  : 'bg-surface-inset text-muted hover:text-fg'}"
+                onclick={() => terminalFont.setFontFamily(preset.value)}
+              >
+                {preset.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <p class="text-sm">Font size</p>
+            <p class="text-xs text-muted">Applies live to all open terminal tabs and split panes.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label="Decrease terminal font size"
+              disabled={$terminalFont.fontSize <= MIN_TERMINAL_FONT_SIZE}
+              class="grid h-7 w-7 place-items-center rounded-lg bg-surface-inset text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-40"
+              onclick={() => terminalFont.setFontSize($terminalFont.fontSize - 1)}
+            >
+              −
+            </button>
+            <span class="w-12 text-center font-mono text-xs font-medium tabular-nums">
+              {$terminalFont.fontSize} px
+            </span>
+            <button
+              type="button"
+              aria-label="Increase terminal font size"
+              disabled={$terminalFont.fontSize >= MAX_TERMINAL_FONT_SIZE}
+              class="grid h-7 w-7 place-items-center rounded-lg bg-surface-inset text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-40"
+              onclick={() => terminalFont.setFontSize($terminalFont.fontSize + 1)}
+            >
+              +
+            </button>
+          </div>
         </div>
       </div>
     </Surface>

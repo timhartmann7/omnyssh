@@ -14,7 +14,14 @@ async function fresh() {
   return (await import('./dashboardView')).dashboardView;
 }
 
-const DEFAULTS = { groupByTag: false, collapsed: [], sort: 'custom', order: [] };
+const DEFAULTS = {
+  groupByTag: false,
+  collapsed: [],
+  sort: 'custom',
+  order: [],
+  onlineOnly: false,
+  hiddenHosts: []
+};
 
 describe('dashboard view prefs', () => {
   beforeEach(() => {
@@ -52,7 +59,14 @@ describe('dashboard view prefs', () => {
     view.toggleCollapsed('db');
     view.setOrder(['web', 'db']);
     view.setSort('status');
-    const saved = { groupByTag: true, collapsed: ['db'], sort: 'status', order: ['web', 'db'] };
+    const saved = {
+      groupByTag: true,
+      collapsed: ['db'],
+      sort: 'status',
+      order: ['web', 'db'],
+      onlineOnly: false,
+      hiddenHosts: []
+    };
     expect(JSON.parse(localStorage.getItem(LOCAL_KEY) ?? '{}')).toEqual(saved);
     const reloaded = await fresh();
     expect(get(reloaded)).toEqual(saved);
@@ -74,7 +88,14 @@ describe('dashboard view prefs', () => {
   });
 
   it('hydrate applies the stored value and refreshes the mirror', async () => {
-    const saved = { groupByTag: true, collapsed: ['web'], sort: 'name', order: ['b', 'a'] };
+    const saved = {
+      groupByTag: true,
+      collapsed: ['web'],
+      sort: 'name',
+      order: ['b', 'a'],
+      onlineOnly: false,
+      hiddenHosts: []
+    };
     backend.get.mockResolvedValue(saved);
     const view = await fresh();
     await view.hydrate();

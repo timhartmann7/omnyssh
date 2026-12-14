@@ -13,6 +13,10 @@
   import type { WebglAddon } from '@xterm/addon-webgl';
   import { Channel } from '@tauri-apps/api/core';
   import { theme } from '#lib/stores/theme';
+  import {
+    resolveTerminalFontFamily,
+    terminalFont
+  } from '#lib/stores/terminalFont';
   import { xtermTheme } from '#lib/theme/terminalTheme';
   import { sessions, type Session } from '#lib/stores/sessions';
   import { closeSession } from '#lib/stores/navigation';
@@ -180,6 +184,7 @@
   let connected = false;
   let ready = $state(false);
   let themeUnsub: (() => void) | undefined;
+  let fontUnsub: (() => void) | undefined;
   let resizeObserver: ResizeObserver | undefined;
   let fitScheduled = false;
   // The top-edge fade dissolves scrolled output into the top edge, but never the live
@@ -453,9 +458,10 @@
       if (destroyed) return;
       WebglAddonCtor = webglMod?.WebglAddon;
 
+      const initialFont = terminalFont.get();
       term = new Terminal({
-        fontFamily: MONO,
-        fontSize: 13,
+        fontFamily: resolveTerminalFontFamily(initialFont.fontFamily),
+        fontSize: initialFont.fontSize,
         cursorBlink: true,
         scrollback: 5000,
         // The search addon highlights matches through registerDecoration, which xterm
@@ -503,6 +509,15 @@
       // synchronous first call (pre-paint) also sets the initial theme.
       themeUnsub = theme.subscribe((t) => {
         if (term) term.options.theme = xtermTheme(t);
+      });
+      fontUnsub = terminalFont.subscribe((f) => {
+        if (!term) return;
+        const nextFamily = resolveTerminalFontFamily(f.fontFamily);
+        if (term.options.fontFamily !== nextFamily || term.options.fontSize !== f.fontSize) {
+          term.options.fontFamily = nextFamily;
+          term.options.fontSize = f.fontSize;
+          scheduleFit();
+        }
       });
 
       // Route raw output into xterm and open a PTY session. Wrapped in a reusable helper
@@ -689,6 +704,7 @@
     }
     detachWebgl();
     themeUnsub?.();
+    fontUnsub?.();
     resizeObserver?.disconnect();
     window.removeEventListener('mouseup', onMouseUp);
     container?.removeEventListener('contextmenu', onContextMenu);

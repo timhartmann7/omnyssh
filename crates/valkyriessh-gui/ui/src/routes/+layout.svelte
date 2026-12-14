@@ -12,6 +12,7 @@
   import { dashboardView } from '#lib/stores/dashboardView';
   import { metricThresholds } from '#lib/stores/metricThresholds';
   import { alertPrefs } from '#lib/stores/metricAlerts';
+  import { terminalFont } from '#lib/stores/terminalFont';
   import { workspaceLayout } from '#lib/stores/workspaceLayout';
   import { sessions } from '#lib/stores/sessions';
   import { lastError, notificationTimeout } from '#lib/stores/notifications';
@@ -34,6 +35,7 @@
     void dashboardView.hydrate();
     void metricThresholds.hydrate();
     void alertPrefs.hydrate();
+    void terminalFont.hydrate();
     void workspaceLayout.hydrate();
     void sessions.hydrateSavedTabs();
     void confirmQuit.hydrate();

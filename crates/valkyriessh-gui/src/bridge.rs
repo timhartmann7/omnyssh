@@ -524,25 +524,27 @@ pub async fn forward_sftp_events(
         {
             let state = app.state::<GuiState>();
             if let Some(item_id) = state.queue_item_for_transfer(*tid) {
-                if let Some((next_item, next_transfer_id)) = state.report_queue_item(item_id, result.clone()) {
-                let command = match next_item.direction {
-                    valkyriessh_core::ssh::transfer_queue::TransferDirection::Upload => {
-                        SftpCommand::Upload {
-                            local: next_item.source,
-                            remote: next_item.target,
-                            transfer_id: next_transfer_id,
+                if let Some((next_item, next_transfer_id)) =
+                    state.report_queue_item(item_id, result.clone())
+                {
+                    let command = match next_item.direction {
+                        valkyriessh_core::ssh::transfer_queue::TransferDirection::Upload => {
+                            SftpCommand::Upload {
+                                local: next_item.source,
+                                remote: next_item.target,
+                                transfer_id: next_transfer_id,
+                            }
                         }
-                    }
-                    valkyriessh_core::ssh::transfer_queue::TransferDirection::Download => {
-                        SftpCommand::Download {
-                            remote: next_item.source,
-                            local: next_item.target,
-                            transfer_id: next_transfer_id,
+                        valkyriessh_core::ssh::transfer_queue::TransferDirection::Download => {
+                            SftpCommand::Download {
+                                remote: next_item.source,
+                                local: next_item.target,
+                                transfer_id: next_transfer_id,
+                            }
                         }
-                    }
-                };
-                state.send_sftp(next_item.session_id, command);
-            }
+                    };
+                    state.send_sftp(next_item.session_id, command);
+                }
             }
         }
         if let Some(outbound) = map_sftp_event(owner, event) {

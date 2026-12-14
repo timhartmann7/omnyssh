@@ -9,7 +9,7 @@ import type {
   HostInputDto,
   LocalForwardDto,
   MonitorModeDto
-} from '$lib/bindings';
+} from '#lib/bindings';
 import { sanitizeTmuxSessionName } from './terminalReconnect';
 
 /** One port-forward row as typed: listen on `[address:]port` here, reach

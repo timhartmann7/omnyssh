@@ -7,13 +7,13 @@
   // wrote hosts.toml, so the card must refresh to reflect the new hasKey /
   // passwordAuthDisabled, and "Open terminal" must use the saved key. Mounted globally
   // (AppShell) so it survives navigating away from the Dashboard mid-run.
-  import Modal from '$lib/components/Modal.svelte';
-  import { Button, Icon, StatusDot } from '$lib/theme';
-  import { keySetup, dismissKeySetup } from '$lib/stores/keySetup';
-  import { reloadHosts } from '$lib/ipc/commands';
-  import { spawnSession } from '$lib/stores/navigation';
-  import { lastError } from '$lib/stores/notifications';
-  import { maskText } from '$lib/stores/streamer';
+  import Modal from '#lib/components/Modal.svelte';
+  import { Button, Icon, StatusDot } from '#lib/theme';
+  import { keySetup, dismissKeySetup } from '#lib/stores/keySetup';
+  import { reloadHosts } from '#lib/ipc/commands';
+  import { spawnSession } from '#lib/stores/navigation';
+  import { lastError } from '#lib/stores/notifications';
+  import { maskText } from '#lib/stores/streamer';
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

@@ -1,5 +1,5 @@
 import { get, writable } from 'svelte/store';
-import type { ConnectionStatusDto, MetricsDto } from '$lib/bindings';
+import type { ConnectionStatusDto, MetricsDto } from '#lib/bindings';
 import {
   METRIC_KEYS,
   METRIC_LABELS,

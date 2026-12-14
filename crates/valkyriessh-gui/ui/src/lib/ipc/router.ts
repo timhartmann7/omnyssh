@@ -22,30 +22,30 @@ import type {
   SnippetResult,
   TransferProgressDto,
   TunnelStatusChanged
-} from '$lib/bindings';
-import { hosts } from '$lib/stores/hosts';
-import { statuses } from '$lib/stores/statuses';
-import { metrics, mergeMetrics, recordMetricHistory } from '$lib/stores/metrics';
-import { evaluateReachabilityAlert, recordMetricSample } from '$lib/stores/metricAlerts';
-import { services } from '$lib/stores/services';
-import { tunnels } from '$lib/stores/tunnels';
-import { snippetRun, reduceRunResult } from '$lib/stores/snippets';
-import { sessions } from '$lib/stores/sessions';
-import { sftp } from '$lib/stores/sftp';
-import { closeSession } from '$lib/stores/navigation';
-import { lastError } from '$lib/stores/notifications';
+} from '#lib/bindings';
+import { hosts } from '#lib/stores/hosts';
+import { statuses } from '#lib/stores/statuses';
+import { metrics, mergeMetrics, recordMetricHistory } from '#lib/stores/metrics';
+import { evaluateReachabilityAlert, recordMetricSample } from '#lib/stores/metricAlerts';
+import { services } from '#lib/stores/services';
+import { tunnels } from '#lib/stores/tunnels';
+import { snippetRun, reduceRunResult } from '#lib/stores/snippets';
+import { sessions } from '#lib/stores/sessions';
+import { sftp } from '#lib/stores/sftp';
+import { closeSession } from '#lib/stores/navigation';
+import { lastError } from '#lib/stores/notifications';
 import {
   keySetup,
   reduceComplete,
   reduceFailed,
   reduceProgress,
   reduceRollback
-} from '$lib/stores/keySetup';
-import { enqueuePassphrase, passphraseQueue } from '$lib/stores/passphrase';
-import { passwordQueue } from '$lib/stores/password';
-import { hostKeyQueue } from '$lib/stores/hostKey';
-import { offerUpdate } from '$lib/stores/update';
-import type { UpdateAvailable } from '$lib/bindings';
+} from '#lib/stores/keySetup';
+import { enqueuePassphrase, passphraseQueue } from '#lib/stores/passphrase';
+import { passwordQueue } from '#lib/stores/password';
+import { hostKeyQueue } from '#lib/stores/hostKey';
+import { offerUpdate } from '#lib/stores/update';
+import type { UpdateAvailable } from '#lib/bindings';
 
 export function applyHostsLoaded(payload: HostDto[]): void {
   hosts.set(payload);

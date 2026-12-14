@@ -5,11 +5,11 @@
   // (§3.7, Stage 5), so `install_update` cannot succeed on any platform, and a button that
   // only ever reports a failure is worse than a download link. Skip persists the version to
   // the shared config so it is never offered again; Dismiss hides it for this session only.
-  import { Icon } from '$lib/theme';
-  import { availableUpdate, dismissUpdate } from '$lib/stores/update';
-  import { loadUpdateConfig, saveUpdateConfig } from '$lib/ipc/commands';
-  import { openExternal } from '$lib/ipc/openExternal';
-  import { lastError } from '$lib/stores/notifications';
+  import { Icon } from '#lib/theme';
+  import { availableUpdate, dismissUpdate } from '#lib/stores/update';
+  import { loadUpdateConfig, saveUpdateConfig } from '#lib/ipc/commands';
+  import { openExternal } from '#lib/ipc/openExternal';
+  import { lastError } from '#lib/stores/notifications';
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   let busy = $state(false);

@@ -1,10 +1,10 @@
 <script lang="ts">
   // Explicit trust confirmation for unknown SSH host keys before authentication (issue 3).
-  import Modal from '$lib/components/Modal.svelte';
-  import { Button, Icon } from '$lib/theme';
-  import { hostKeyPrompt, settleHostKey } from '$lib/stores/hostKey';
-  import { lastError } from '$lib/stores/notifications';
-  import { answerHostKey, type HostKeyDecision } from '$lib/ipc/commands';
+  import Modal from '#lib/components/Modal.svelte';
+  import { Button, Icon } from '#lib/theme';
+  import { hostKeyPrompt, settleHostKey } from '#lib/stores/hostKey';
+  import { lastError } from '#lib/stores/notifications';
+  import { answerHostKey, type HostKeyDecision } from '#lib/ipc/commands';
 
   async function decide(decision: HostKeyDecision): Promise<void> {
     const prompt = $hostKeyPrompt;

@@ -7,7 +7,7 @@ type Listener = (e: { payload: unknown }) => void;
 // bindings so the event-name -> handler mapping can be exercised off-runtime.
 const { listeners } = vi.hoisted(() => ({ listeners: {} as Record<string, Listener> }));
 
-vi.mock('$lib/bindings', () => {
+vi.mock('#lib/bindings', () => {
   const channel = (name: string) => ({
     listen: (cb: Listener) => {
       listeners[name] = cb;
@@ -43,16 +43,16 @@ vi.mock('$lib/bindings', () => {
   };
 });
 
-import { hosts } from '$lib/stores/hosts';
-import { statuses } from '$lib/stores/statuses';
-import { metrics } from '$lib/stores/metrics';
-import { services } from '$lib/stores/services';
-import { snippetRun, beginRun, clearRun } from '$lib/stores/snippets';
-import { sessions } from '$lib/stores/sessions';
-import { sftp } from '$lib/stores/sftp';
-import { lastError } from '$lib/stores/notifications';
-import { passphrasePrompt, passphraseQueue } from '$lib/stores/passphrase';
-import { passwordPrompt, passwordQueue } from '$lib/stores/password';
+import { hosts } from '#lib/stores/hosts';
+import { statuses } from '#lib/stores/statuses';
+import { metrics } from '#lib/stores/metrics';
+import { services } from '#lib/stores/services';
+import { snippetRun, beginRun, clearRun } from '#lib/stores/snippets';
+import { sessions } from '#lib/stores/sessions';
+import { sftp } from '#lib/stores/sftp';
+import { lastError } from '#lib/stores/notifications';
+import { passphrasePrompt, passphraseQueue } from '#lib/stores/passphrase';
+import { passwordPrompt, passwordQueue } from '#lib/stores/password';
 import { startEventBridge } from './subscribe';
 
 describe('startEventBridge', () => {

@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
-import type { UpdateInfoDto } from '$lib/bindings';
+import type { UpdateInfoDto } from '#lib/bindings';
 import { availableUpdate, dismissUpdate, offerUpdate } from './update';
-import { applyUpdateAvailable } from '$lib/ipc/router';
+import { applyUpdateAvailable } from '#lib/ipc/router';
 
 const info: UpdateInfoDto = {
   version: '1.2.0',

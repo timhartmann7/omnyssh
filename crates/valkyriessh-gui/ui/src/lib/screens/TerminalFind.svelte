@@ -5,11 +5,11 @@
   // through matches; Esc closes the bar and hands the keyboard back to the terminal.
   import { onMount, onDestroy } from 'svelte';
   import type { ISearchOptions, SearchAddon } from '@xterm/addon-search';
-  import { theme } from '$lib/stores/theme';
-  import { lastError } from '$lib/stores/notifications';
-  import { searchColours } from '$lib/theme/terminalTheme';
-  import Icon from '$lib/theme/Icon.svelte';
-  import { isMac } from '$lib/platform';
+  import { theme } from '#lib/stores/theme';
+  import { lastError } from '#lib/stores/notifications';
+  import { searchColours } from '#lib/theme/terminalTheme';
+  import Icon from '#lib/theme/Icon.svelte';
+  import { isMac } from '#lib/platform';
   import { findLabel, type FindResult } from './terminalFind';
   import { isFindShortcut } from './terminalInput';
 

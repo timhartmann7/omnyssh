@@ -1,6 +1,6 @@
 import { get, writable } from 'svelte/store';
 import type { CloseRequestedEvent, Window } from '@tauri-apps/api/window';
-import type { TunnelStatusDto } from '$lib/bindings';
+import type { TunnelStatusDto } from '#lib/bindings';
 import { sessions, type Session } from './sessions';
 import { sftp, type SftpSession } from './sftp';
 import { tunnels } from './tunnels';

@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { SnippetDto, SnippetResult } from '$lib/bindings';
+import type { SnippetDto, SnippetResult } from '#lib/bindings';
 
 // Saved snippets, mirroring `snippets.toml` (tech-gui.md §2.2). Refreshed from
 // `list_snippets` after every mutation so the store never drifts from the shared

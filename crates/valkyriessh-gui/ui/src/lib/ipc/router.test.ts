@@ -1,16 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
-import type { HostDto } from '$lib/bindings';
-import { hosts } from '$lib/stores/hosts';
-import { statuses } from '$lib/stores/statuses';
-import { metrics } from '$lib/stores/metrics';
-import { services } from '$lib/stores/services';
-import { tunnels } from '$lib/stores/tunnels';
-import { snippetRun, beginRun, clearRun } from '$lib/stores/snippets';
-import { sessions } from '$lib/stores/sessions';
-import { lastError } from '$lib/stores/notifications';
-import { keySetup, dismissKeySetup, beginKeySetup } from '$lib/stores/keySetup';
-import { passphrasePrompt, passphraseQueue } from '$lib/stores/passphrase';
+import type { HostDto } from '#lib/bindings';
+import { hosts } from '#lib/stores/hosts';
+import { statuses } from '#lib/stores/statuses';
+import { metrics } from '#lib/stores/metrics';
+import { services } from '#lib/stores/services';
+import { tunnels } from '#lib/stores/tunnels';
+import { snippetRun, beginRun, clearRun } from '#lib/stores/snippets';
+import { sessions } from '#lib/stores/sessions';
+import { lastError } from '#lib/stores/notifications';
+import { keySetup, dismissKeySetup, beginKeySetup } from '#lib/stores/keySetup';
+import { passphrasePrompt, passphraseQueue } from '#lib/stores/passphrase';
 import {
   applyError,
   applyHostStatusChanged,

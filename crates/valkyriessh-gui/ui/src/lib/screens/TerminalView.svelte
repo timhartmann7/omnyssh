@@ -12,16 +12,16 @@
   import type { SearchAddon } from '@xterm/addon-search';
   import type { WebglAddon } from '@xterm/addon-webgl';
   import { Channel } from '@tauri-apps/api/core';
-  import { theme } from '$lib/stores/theme';
-  import { xtermTheme } from '$lib/theme/terminalTheme';
-  import { sessions, type Session } from '$lib/stores/sessions';
-  import { closeSession } from '$lib/stores/navigation';
-  import { terminalDidExit } from '$lib/ipc/router';
-  import { lastError } from '$lib/stores/notifications';
-  import { dialogs } from '$lib/stores/dialogs';
-  import { palette } from '$lib/stores/palette';
-  import { isStreamerChord } from '$lib/stores/ui';
-  import { activeEntity } from '$lib/stores/activeEntity';
+  import { theme } from '#lib/stores/theme';
+  import { xtermTheme } from '#lib/theme/terminalTheme';
+  import { sessions, type Session } from '#lib/stores/sessions';
+  import { closeSession } from '#lib/stores/navigation';
+  import { terminalDidExit } from '#lib/ipc/router';
+  import { lastError } from '#lib/stores/notifications';
+  import { dialogs } from '#lib/stores/dialogs';
+  import { palette } from '#lib/stores/palette';
+  import { isStreamerChord } from '#lib/stores/ui';
+  import { activeEntity } from '#lib/stores/activeEntity';
   import {
     terminalOpen,
     terminalWrite,
@@ -31,7 +31,7 @@
     terminalCopy,
     clipboardReadText,
     clipboardWriteText
-  } from '$lib/ipc/commands';
+  } from '#lib/ipc/commands';
   import { shouldFadeTop } from './terminalFade';
   import {
     bufferText,
@@ -57,11 +57,11 @@
     createReconnectGuard,
     sanitizeTmuxSessionName
   } from './terminalReconnect';
-  import { emitBroadcast, subscribeBroadcast } from '$lib/stores/workspaceLayout';
-  import { clipboardPrefs } from '$lib/stores/clipboard';
-  import Modal from '$lib/components/Modal.svelte';
-  import { isMac, isWindows } from '$lib/platform';
-  import type { TerminalBytes } from '$lib/bindings';
+  import { emitBroadcast, subscribeBroadcast } from '#lib/stores/workspaceLayout';
+  import { clipboardPrefs } from '#lib/stores/clipboard';
+  import Modal from '#lib/components/Modal.svelte';
+  import { isMac, isWindows } from '#lib/platform';
+  import type { TerminalBytes } from '#lib/bindings';
 
   let {
     session,

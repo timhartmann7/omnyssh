@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { commands, events } from '$lib/bindings';
-  import { fileEditors, type EditorTab } from '$lib/stores/fileEditor';
+  import { commands, events } from '#lib/bindings';
+  import { fileEditors, type EditorTab } from '#lib/stores/fileEditor';
 
   let {
     sessionId,

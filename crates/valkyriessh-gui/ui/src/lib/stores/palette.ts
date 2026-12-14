@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store';
-import type { ConnectionStatusDto, HostDto } from '$lib/bindings';
-import type { Status } from '$lib/theme';
+import type { ConnectionStatusDto, HostDto } from '#lib/bindings';
+import type { Status } from '#lib/theme';
 import { firstOfEachName } from './hosts';
 import type { Session } from './sessions';
 

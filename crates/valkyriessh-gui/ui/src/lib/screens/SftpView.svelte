@@ -8,12 +8,12 @@
   import { onMount, onDestroy } from 'svelte';
   import { homeDir } from '@tauri-apps/api/path';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
-  import { Button, Icon } from '$lib/theme';
-  import Modal from '$lib/components/Modal.svelte';
-  import Select from '$lib/components/Select.svelte';
+  import { Button, Icon } from '#lib/theme';
+  import Modal from '#lib/components/Modal.svelte';
+  import Select from '#lib/components/Select.svelte';
   import SftpPane from './SftpPane.svelte';
-  import type { FileEntryDto } from '$lib/bindings';
-  import { sessions, type Session } from '$lib/stores/sessions';
+  import type { FileEntryDto } from '#lib/bindings';
+  import { sessions, type Session } from '#lib/stores/sessions';
   import {
     sftp,
     markedEntries,
@@ -27,10 +27,10 @@
     transferState,
     CANCELLED,
     type PaneSide
-  } from '$lib/stores/sftp';
-  import { lastError } from '$lib/stores/notifications';
-  import { maskText } from '$lib/stores/streamer';
-  import { dropPoint, isMac, isWindows } from '$lib/platform';
+  } from '#lib/stores/sftp';
+  import { lastError } from '#lib/stores/notifications';
+  import { maskText } from '#lib/stores/streamer';
+  import { dropPoint, isMac, isWindows } from '#lib/platform';
   import {
     sftpOpen,
     sftpList,
@@ -55,11 +55,11 @@
     sftpPrepareExternalEdit,
     sftpOpenExternalEditor,
     sftpRemoveTempFile
-  } from '$lib/ipc/commands';
+  } from '#lib/ipc/commands';
 
   import FileEditor from './FileEditor.svelte';
-  import { fileEditors } from '$lib/stores/fileEditor';
-  import { generalConfigStore } from '$lib/stores/generalConfig';
+  import { fileEditors } from '#lib/stores/fileEditor';
+  import { generalConfigStore } from '#lib/stores/generalConfig';
 
   let { session, active }: { session: Session; active: boolean } = $props();
 

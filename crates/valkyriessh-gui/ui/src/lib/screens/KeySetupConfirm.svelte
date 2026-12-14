@@ -3,12 +3,12 @@
   // computer and, with sudo, the server's login for everyone. `rerun` is the "Password
   // on" badge's second try, which reuses the key ValkyrieSSH made before.
   import { onMount } from 'svelte';
-  import type { HostDto } from '$lib/bindings';
-  import Modal from '$lib/components/Modal.svelte';
-  import { Button } from '$lib/theme';
-  import { keyFilePath } from '$lib/stores/keySetup';
-  import { streamerMode, displayHostname } from '$lib/stores/streamer';
-  import { isWindows } from '$lib/platform';
+  import type { HostDto } from '#lib/bindings';
+  import Modal from '#lib/components/Modal.svelte';
+  import { Button } from '#lib/theme';
+  import { keyFilePath } from '#lib/stores/keySetup';
+  import { streamerMode, displayHostname } from '#lib/stores/streamer';
+  import { isWindows } from '#lib/platform';
 
   let {
     host,

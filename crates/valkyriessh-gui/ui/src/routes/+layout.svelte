@@ -1,22 +1,22 @@
 <script lang="ts">
   import '../app.css';
   import { onMount } from 'svelte';
-  import { startEventBridge } from '$lib/ipc/subscribe';
-  import { reloadHosts, refreshMetrics, setTrayBehavior } from '$lib/ipc/commands';
-  import { theme } from '$lib/stores/theme';
-  import { sidebarCollapsed } from '$lib/stores/ui';
-  import { streamerMode } from '$lib/stores/streamer';
-  import { refreshInterval, driveMetricsRefresh } from '$lib/stores/settings';
-  import { trayBehavior, driveTray } from '$lib/stores/tray';
-  import { clipboardPrefs } from '$lib/stores/clipboard';
-  import { dashboardView } from '$lib/stores/dashboardView';
-  import { metricThresholds } from '$lib/stores/metricThresholds';
-  import { alertPrefs } from '$lib/stores/metricAlerts';
-  import { workspaceLayout } from '$lib/stores/workspaceLayout';
-  import { sessions } from '$lib/stores/sessions';
-  import { lastError, notificationTimeout } from '$lib/stores/notifications';
-  import { confirmQuit, handleCloseRequested, quitPrompt } from '$lib/stores/quit';
-  import QuitConfirm from '$lib/components/QuitConfirm.svelte';
+  import { startEventBridge } from '#lib/ipc/subscribe';
+  import { reloadHosts, refreshMetrics, setTrayBehavior } from '#lib/ipc/commands';
+  import { theme } from '#lib/stores/theme';
+  import { sidebarCollapsed } from '#lib/stores/ui';
+  import { streamerMode } from '#lib/stores/streamer';
+  import { refreshInterval, driveMetricsRefresh } from '#lib/stores/settings';
+  import { trayBehavior, driveTray } from '#lib/stores/tray';
+  import { clipboardPrefs } from '#lib/stores/clipboard';
+  import { dashboardView } from '#lib/stores/dashboardView';
+  import { metricThresholds } from '#lib/stores/metricThresholds';
+  import { alertPrefs } from '#lib/stores/metricAlerts';
+  import { workspaceLayout } from '#lib/stores/workspaceLayout';
+  import { sessions } from '#lib/stores/sessions';
+  import { lastError, notificationTimeout } from '#lib/stores/notifications';
+  import { confirmQuit, handleCloseRequested, quitPrompt } from '#lib/stores/quit';
+  import QuitConfirm from '#lib/components/QuitConfirm.svelte';
 
   let { children } = $props();
 

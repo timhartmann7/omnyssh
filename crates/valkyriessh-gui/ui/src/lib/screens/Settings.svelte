@@ -4,29 +4,29 @@
   // and the update preferences (`check_on_startup`) + a manual update check. Update prefs
   // persist to the shared config via `save_update_config`; the rest are frontend prefs.
   import { onMount } from 'svelte';
-  import type { UpdateConfigDto } from '$lib/bindings';
-  import { Surface, Icon } from '$lib/theme';
-  import { theme } from '$lib/stores/theme';
-  import { streamerMode } from '$lib/stores/streamer';
-  import { refreshInterval, REFRESH_OPTIONS } from '$lib/stores/settings';
-  import { traySupport, trayBehavior } from '$lib/stores/tray';
-  import { clipboardPrefs, type RightClick } from '$lib/stores/clipboard';
-  import { confirmQuit } from '$lib/stores/quit';
-  import { isMac } from '$lib/platform';
-  import { offerUpdate } from '$lib/stores/update';
+  import type { UpdateConfigDto } from '#lib/bindings';
+  import { Surface, Icon } from '#lib/theme';
+  import { theme } from '#lib/stores/theme';
+  import { streamerMode } from '#lib/stores/streamer';
+  import { refreshInterval, REFRESH_OPTIONS } from '#lib/stores/settings';
+  import { traySupport, trayBehavior } from '#lib/stores/tray';
+  import { clipboardPrefs, type RightClick } from '#lib/stores/clipboard';
+  import { confirmQuit } from '#lib/stores/quit';
+  import { isMac } from '#lib/platform';
+  import { offerUpdate } from '#lib/stores/update';
   import {
     lastError,
     notificationTimeout,
     NOTIFICATION_TIMEOUT_OPTIONS
-  } from '$lib/stores/notifications';
+  } from '#lib/stores/notifications';
   import {
     checkUpdate,
     loadUpdateConfig,
     saveUpdateConfig,
     saveGeneralConfig
-  } from '$lib/ipc/commands';
-  import { installedVersion } from '$lib/ipc/appInfo';
-  import { generalConfigStore } from '$lib/stores/generalConfig';
+  } from '#lib/ipc/commands';
+  import { installedVersion } from '#lib/ipc/appInfo';
+  import { generalConfigStore } from '#lib/stores/generalConfig';
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   const formatInterval = (secs: number): string => (secs < 60 ? `${secs}s` : `${secs / 60}m`);

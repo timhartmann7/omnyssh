@@ -16,7 +16,9 @@ use valkyriessh_core::ssh::client::Host;
 use valkyriessh_core::ssh::pool::PollManager;
 use valkyriessh_core::ssh::pty::PtyManager;
 use valkyriessh_core::ssh::sftp::{SftpCommand, SftpManager};
-use valkyriessh_core::ssh::transfer_queue::{QueueItem, TransferDirection, TransferQueue};
+use valkyriessh_core::ssh::transfer_queue::{
+    QueueItem, TransferDirection, TransferQueue, TransferState,
+};
 use valkyriessh_core::ssh::tunnel::TunnelManager;
 
 use crate::dto::{HostDto, TerminalBytes, TunnelStatusDto};
@@ -99,6 +101,11 @@ pub struct GuiState {
     /// Queue routing (issue #12): core transfer id -> queue item id, so `SftpOpDone`
     /// can report the outcome back into the global transfer queue.
     queue_item_of_transfer: Mutex<HashMap<TransferId, u64>>,
+    /// Reverse of [`queue_item_of_transfer`] (#36): queue item id -> core transfer id.
+    /// Re-dispatch lookups (`transfer_for_queue_item`, "which transfer belongs to the
+    /// next item") hit this map in O(1) instead of scanning every entry, and both
+    /// directions are inserted/removed together so they never disagree.
+    queue_item_to_transfer: Mutex<HashMap<u64, TransferId>>,
     /// Global SFTP transfer queue (issue #12): every upload/download goes through it,
     /// one active item per session at a time, with retry on failure.
     pub(crate) queue: Mutex<TransferQueue>,
@@ -150,6 +157,7 @@ impl GuiState {
             queue: Mutex::new(TransferQueue::new()),
             transfer_owner: Mutex::new(HashMap::new()),
             queue_item_of_transfer: Mutex::new(HashMap::new()),
+            queue_item_to_transfer: Mutex::new(HashMap::new()),
             next_snippet_run_id: AtomicU64::new(0),
             snippet_runs: Arc::new(Mutex::new(HashMap::new())),
             next_transfer_id: AtomicU64::new(0),
@@ -639,10 +647,27 @@ impl GuiState {
 
     /// Remove finished transfers from the queue history (issue #12).
     pub fn clear_finished_transfers(&self) {
+        // The core drops exactly the terminal, non-in-flight items (#35 retain rule);
+        // collect their ids first so their routing bookkeeping can be released with
+        // them — otherwise the maps grow for as long as the history does (#36).
+        let droppable: Vec<u64> = self
+            .queue
+            .lock()
+            .expect("queue lock poisoned")
+            .items()
+            .iter()
+            .filter(|i| {
+                matches!(i.state, TransferState::Done | TransferState::Cancelled) && !i.in_flight
+            })
+            .map(|i| i.id)
+            .collect();
         self.queue
             .lock()
             .expect("queue lock poisoned")
             .clear_finished();
+        for item_id in droppable {
+            self.release_queue_routing(item_id);
+        }
     }
 
     /// Remember which core transfer id belongs to which queue item (issue #12), so a
@@ -653,6 +678,11 @@ impl GuiState {
             .lock()
             .expect("queue_item_of_transfer lock poisoned")
             .insert(transfer_id, item_id);
+        // Keep the reverse direction in lockstep (#36).
+        self.queue_item_to_transfer
+            .lock()
+            .expect("queue_item_to_transfer lock poisoned")
+            .insert(item_id, transfer_id);
     }
 
     /// The queue item a finished core transfer belongs to (issue #12).
@@ -666,12 +696,12 @@ impl GuiState {
 
     /// The core transfer id of a queue item, for re-dispatch after a manual retry.
     pub fn transfer_for_queue_item(&self, item_id: u64) -> Option<TransferId> {
-        self.queue_item_of_transfer
+        // O(1) reverse lookup via the mirrored map (#36).
+        self.queue_item_to_transfer
             .lock()
-            .expect("queue_item_of_transfer lock poisoned")
-            .iter()
-            .find(|(_, id)| **id == item_id)
-            .map(|(tid, _)| *tid)
+            .expect("queue_item_to_transfer lock poisoned")
+            .get(&item_id)
+            .copied()
     }
 
     /// Cancel one queue item (user cancel); active items become `Cancelled`, queued
@@ -699,17 +729,15 @@ impl GuiState {
 
     /// Drop every routing entry that points at `item_id` — the transfer→item mapping and
     /// the transfer-owner entry — for an item discarded before it was ever dispatched
-    /// (#35). The transfer ids themselves stay consumed; only the maps shrink.
+    /// (#35). The transfer ids themselves stay consumed; only the maps shrink. The
+    /// reverse (item→transfer) entry goes too, so both directions agree (#36).
     pub fn release_queue_routing(&self, item_id: u64) {
-        let transfer_ids: Vec<TransferId> = self
-            .queue_item_of_transfer
+        if let Some(transfer_id) = self
+            .queue_item_to_transfer
             .lock()
-            .expect("queue_item_of_transfer lock poisoned")
-            .iter()
-            .filter(|(_, mapped)| **mapped == item_id)
-            .map(|(transfer_id, _)| *transfer_id)
-            .collect();
-        for transfer_id in transfer_ids {
+            .expect("queue_item_to_transfer lock poisoned")
+            .remove(&item_id)
+        {
             self.queue_item_of_transfer
                 .lock()
                 .expect("queue_item_of_transfer lock poisoned")
@@ -721,6 +749,11 @@ impl GuiState {
     /// Report the outcome of a finished transfer back into the queue (issue #12):
     /// `Ok` marks it done, `Err` retries it within its budget. The queue then activates
     /// the session's next pending item so transfers keep flowing without user action.
+    ///
+    /// Order matters (#36): the routing mappings are read first to compute the next
+    /// dispatch, and only afterwards is a Done item's routing pruned — a Failed item
+    /// (retries left) or Cancelled item keeps its mapping because a manual retry
+    /// re-dispatches through it and history pruning releases it later.
     pub fn report_queue_item(
         &self,
         item_id: u64,
@@ -734,25 +767,33 @@ impl GuiState {
             .iter()
             .find(|i| i.id == item_id)
             .map(|i| i.session_id);
-        queue.report(item_id, result);
+        let outcome = queue.report(item_id, result);
         // Keep the session's queue moving: dispatch its next pending item (a failed
         // item with retries left is pending again; a Done/Cancelled slot is free).
-        let sid = session_id?;
-        let next_id = queue.activate_next(sid)?;
-        let item = queue
-            .items()
-            .iter()
-            .find(|item| item.id == next_id)?
-            .clone();
-        let transfer_id = self
-            .queue_item_of_transfer
-            .lock()
-            .expect("queue_item_of_transfer lock poisoned")
-            .iter()
-            .find_map(|(transfer_id, mapped_item)| {
-                (*mapped_item == next_id).then_some(*transfer_id)
-            })?;
-        Some((item, transfer_id))
+        let dispatched = (|| {
+            let sid = session_id?;
+            let next_id = queue.activate_next(sid)?;
+            let item = queue
+                .items()
+                .iter()
+                .find(|item| item.id == next_id)?
+                .clone();
+            // O(1) reverse lookup instead of scanning the forward map (#36).
+            let transfer_id = self
+                .queue_item_to_transfer
+                .lock()
+                .expect("queue_item_to_transfer lock poisoned")
+                .get(&next_id)
+                .copied()?;
+            Some((item, transfer_id))
+        })();
+        // A Done item is never dispatched or retried again — once the next dispatch
+        // decision has been computed, its routing entries are pruned (#36). Late
+        // duplicates of its completion then route to a clean no-op.
+        if outcome == TransferState::Done {
+            self.release_queue_routing(item_id);
+        }
+        dispatched
     }
 
     /// Cancel the transfer a live SFTP session is running; unknown ids are a no-op.
@@ -798,7 +839,9 @@ impl GuiState {
     }
 
     /// User-initiated SFTP close: drop the manager (its transfer cancelled, a graceful
-    /// `Disconnect` to its task) and prune this session's transfer-owner entries (§3.4).
+    /// `Disconnect` to its task) and prune this session's routing from BOTH maps (§3.4,
+    /// #36): every transfer id it owns loses its owner entry and — when registered in
+    /// the queue — both queue-routing directions. Late events route to clean no-ops.
     pub fn close_sftp(&self, session_id: SessionId) {
         if let Some(manager) = self
             .sftp
@@ -808,10 +851,32 @@ impl GuiState {
         {
             manager.disconnect();
         }
-        self.transfer_owner
+        let owned: Vec<TransferId> = self
+            .transfer_owner
             .lock()
             .expect("transfer_owner lock poisoned")
-            .retain(|_, owner| *owner != session_id);
+            .iter()
+            .filter(|(_, owner)| **owner == session_id)
+            .map(|(transfer_id, _)| *transfer_id)
+            .collect();
+        for transfer_id in owned {
+            self.transfer_owner
+                .lock()
+                .expect("transfer_owner lock poisoned")
+                .remove(&transfer_id);
+            // Follow the queue routing through both directions when registered (#36).
+            if let Some(item_id) = self
+                .queue_item_of_transfer
+                .lock()
+                .expect("queue_item_of_transfer lock poisoned")
+                .remove(&transfer_id)
+            {
+                self.queue_item_to_transfer
+                    .lock()
+                    .expect("queue_item_to_transfer lock poisoned")
+                    .remove(&item_id);
+            }
+        }
         // Cancel this session's queued transfers (issue #12). report() on a cancelled
         // id is a no-op, so the in-flight task can finish without panicking.
         let mut queue = self.queue.lock().expect("queue lock poisoned");
@@ -988,12 +1053,23 @@ mod tests {
         assert!(state.cancel_queue_item(dropped_item));
         assert_eq!(state.queue_item_for_transfer(dropped_transfer), None);
         assert_eq!(state.transfer_session(dropped_transfer), None);
+        // The reverse direction is released too, so both maps agree (#36).
+        assert_eq!(state.transfer_for_queue_item(dropped_item), None);
+        assert_eq!(
+            state.queue_item_to_transfer.lock().unwrap().len(),
+            1,
+            "only the surviving item's reverse entry remains"
+        );
         // The surviving item's routing is untouched.
         assert_eq!(
             state.queue_item_for_transfer(keep_transfer),
             Some(keep_item)
         );
         assert_eq!(state.transfer_session(keep_transfer), Some(3));
+        assert_eq!(
+            state.transfer_for_queue_item(keep_item),
+            Some(keep_transfer)
+        );
     }
 
     /// The stall regression (#35): a cancelled active item survives `clear_finished`
@@ -1062,6 +1138,16 @@ mod tests {
             .expect("the session's queue keeps moving");
         assert_eq!(item.id, next_item);
         assert_eq!(transfer_id, next_transfer);
+        // The cancelled item stays routable for a manual retry until history is
+        // cleared; clearing then releases its routing from BOTH maps (#36).
+        assert_eq!(
+            state.transfer_for_queue_item(active_item),
+            Some(active_transfer)
+        );
+        state.clear_finished_transfers();
+        assert_eq!(state.transfer_for_queue_item(active_item), None);
+        assert_eq!(state.queue_item_for_transfer(active_transfer), None);
+        assert_eq!(state.transfer_session(active_transfer), None);
     }
 
     /// The delete path against an unknown session reports Err and releases the transfer
@@ -1087,6 +1173,131 @@ mod tests {
             "transfer_owner is back to baseline"
         );
         assert_eq!(state.transfer_session(keep), Some(7));
+    }
+
+    /// Enqueue + register exactly like `commands/sftp::enqueue_transfer` does, minus the
+    /// dispatch — returns (item id, transfer id).
+    fn enqueue_registered(state: &GuiState, session_id: u64, label: &str) -> (u64, TransferId) {
+        let transfer_id = state.next_transfer(session_id);
+        let item_id = {
+            let mut q = state.queue.lock().unwrap();
+            let id = q.enqueue(
+                session_id,
+                label.into(),
+                TransferDirection::Download,
+                "/r/x".into(),
+                "/l/x".into(),
+            );
+            state.register_queue_item(id, transfer_id);
+            id
+        };
+        (item_id, transfer_id)
+    }
+
+    /// The growth regression (#36): every successfully completed transfer releases its
+    /// routing from all three maps, so N complete-report cycles leave the state at its
+    /// baseline. Mid-queue completion still hands back the next item BEFORE pruning —
+    /// the dispatch decision reads the mappings first.
+    #[test]
+    fn completed_transfers_leave_every_routing_map_at_baseline() {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+
+        // Two items on one session: the first completion must still return the second.
+        let (item_a, transfer_a) = enqueue_registered(&state, 4, "dl a");
+        let (item_b, transfer_b) = enqueue_registered(&state, 4, "dl b");
+        assert_eq!(state.queue.lock().unwrap().activate_next(4), Some(item_a));
+        let (next_item, next_transfer) = state
+            .report_queue_item(item_a, Ok(()))
+            .expect("the session's queue keeps moving");
+        assert_eq!((next_item.id, next_transfer), (item_b, transfer_b));
+        // Item A's routing is gone; B's is untouched (prune after the dispatch read).
+        assert_eq!(state.queue_item_for_transfer(transfer_a), None);
+        assert_eq!(state.transfer_for_queue_item(item_a), None);
+        assert_eq!(state.transfer_session(transfer_a), None);
+        assert_eq!(state.queue_item_for_transfer(transfer_b), Some(item_b));
+        assert_eq!(state.transfer_for_queue_item(item_b), Some(transfer_b));
+
+        // B completes with nothing pending: every map is back to baseline (#36).
+        let drained = state.report_queue_item(item_b, Ok(()));
+        assert!(drained.is_none(), "nothing left to activate");
+        assert_eq!(state.queue_item_of_transfer.lock().unwrap().len(), 0);
+        assert_eq!(state.queue_item_to_transfer.lock().unwrap().len(), 0);
+        assert_eq!(state.transfer_owner.lock().unwrap().len(), 0);
+    }
+
+    /// Closing a session prunes its routing from BOTH maps (#36), while another
+    /// session's entries survive. A late completion of the closed session's transfer
+    /// routes to a clean no-op.
+    #[test]
+    fn close_sftp_prunes_both_routing_maps_for_the_session() {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+
+        let (closed_item, closed_transfer) = enqueue_registered(&state, 1, "dl a");
+        // A plain delete-style transfer with no queue item — owner entry only.
+        let lone_transfer = state.next_transfer(1);
+        let (keep_item, keep_transfer) = enqueue_registered(&state, 2, "dl b");
+
+        state.close_sftp(1);
+
+        assert_eq!(state.transfer_session(closed_transfer), None);
+        assert_eq!(state.queue_item_for_transfer(closed_transfer), None);
+        assert_eq!(state.transfer_for_queue_item(closed_item), None);
+        assert_eq!(state.transfer_session(lone_transfer), None);
+        // The other session's routing is untouched, in both directions.
+        assert_eq!(state.transfer_session(keep_transfer), Some(2));
+        assert_eq!(
+            state.queue_item_for_transfer(keep_transfer),
+            Some(keep_item)
+        );
+        assert_eq!(
+            state.transfer_for_queue_item(keep_item),
+            Some(keep_transfer)
+        );
+        assert_eq!(state.queue_item_of_transfer.lock().unwrap().len(), 1);
+        assert_eq!(state.queue_item_to_transfer.lock().unwrap().len(), 1);
+    }
+
+    /// Reverse-lookup correctness after mixed insert/remove (#36): registrations, a
+    /// cancelled-while-active item that keeps its mapping until its late report, and a
+    /// history clear each resolve the right way in O(1) — no stale or cross-wired hits.
+    #[test]
+    fn reverse_lookup_stays_consistent_across_mixed_insert_and_remove() {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+
+        let (item_1, transfer_1) = enqueue_registered(&state, 6, "dl a");
+        let (item_2, transfer_2) = enqueue_registered(&state, 6, "dl b");
+        let (item_3, transfer_3) = enqueue_registered(&state, 7, "dl c");
+        for (item, transfer) in [
+            (item_1, transfer_1),
+            (item_2, transfer_2),
+            (item_3, transfer_3),
+        ] {
+            assert_eq!(state.transfer_for_queue_item(item), Some(transfer));
+            assert_eq!(state.queue_item_for_transfer(transfer), Some(item));
+        }
+
+        // Cancel item 2 while queued: it is deleted outright, so its routing (both
+        // directions) is released immediately (#35/#36).
+        assert!(state.cancel_queue_item(item_2));
+        assert_eq!(state.transfer_for_queue_item(item_2), None);
+        assert_eq!(state.queue_item_for_transfer(transfer_2), None);
+        // Neighbours are unaffected.
+        assert_eq!(state.transfer_for_queue_item(item_1), Some(transfer_1));
+        assert_eq!(state.transfer_for_queue_item(item_3), Some(transfer_3));
+
+        // A Done completion drains its own entry only; the others stay routable.
+        assert_eq!(state.queue.lock().unwrap().activate_next(6), Some(item_1));
+        assert!(state.report_queue_item(item_1, Ok(())).is_none());
+        assert_eq!(state.transfer_for_queue_item(item_1), None);
+        assert_eq!(state.transfer_for_queue_item(item_3), Some(transfer_3));
+        assert_eq!(
+            state.queue_item_to_transfer.lock().unwrap().len(),
+            1,
+            "only the untouched item's reverse entry remains"
+        );
     }
 
     // A remote exit must prune the core PtyManager slot (the ended task never removes

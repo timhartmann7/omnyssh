@@ -204,12 +204,12 @@ impl SftpManager {
         Ok(Self { cmd_tx, cancels })
     }
 
-    /// Enqueues a command (fire-and-forget). Silently drops if the task exited.
-    pub fn send(&self, cmd: SftpCommand) {
+    /// Enqueues a command and reports whether the bounded channel accepted it.
+    pub fn send(&self, cmd: SftpCommand) -> bool {
         let cmd = match cmd {
             SftpCommand::CancelTransfer { transfer_id } => {
                 self.cancels.cancel_transfer(transfer_id);
-                return;
+                return true;
             }
             other => other,
         };
@@ -225,9 +225,13 @@ impl SftpManager {
         if let Some(id) = transfer_id {
             self.cancels.register_transfer(id);
         }
-        if self.cmd_tx.try_send((self.cancels.count(), cmd)).is_err() {
-            if let Some(id) = transfer_id {
-                self.cancels.finish_transfer(id);
+        match self.cmd_tx.try_send((self.cancels.count(), cmd)) {
+            Ok(()) => true,
+            Err(_) => {
+                if let Some(id) = transfer_id {
+                    self.cancels.finish_transfer(id);
+                }
+                false
             }
         }
     }

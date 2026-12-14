@@ -27,6 +27,21 @@ use crate::state::GuiState;
 /// plus a burst of transfer-progress ticks before the forwarder drains them (§3.4).
 const SFTP_EVENT_BUFFER: usize = 256;
 
+/// Translate a failed [`GuiState::send_sftp`] into a command error (#37). The enqueue
+/// fails when the session is unknown/closed or its command channel is full — every
+/// handler used to discard this bool and report a false success.
+fn require_enqueued(enqueued: bool, what: &str) -> Result<(), CommandError> {
+    if enqueued {
+        Ok(())
+    } else {
+        Err(CommandError {
+            message: format!(
+                "SFTP command '{what}' could not be queued: session unavailable or manager busy"
+            ),
+        })
+    }
+}
+
 /// Open an SFTP session for `host_name` (tech-gui.md §4.2). Awaits the core connect,
 /// registers the manager under a fresh public id, and spawns the per-session
 /// forwarder; the `sftp-connected` ack then arrives stamped with that id (§3.4).
@@ -71,7 +86,10 @@ pub fn sftp_list(
     session_id: u64,
     path: String,
 ) -> Result<(), CommandError> {
-    state.send_sftp(session_id, SftpCommand::ListDir(path));
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::ListDir(path)),
+        "list",
+    )?;
     Ok(())
 }
 
@@ -175,7 +193,10 @@ pub fn sftp_cancel_transfer(
     if let Some(item_id) = state.queue_item_for_transfer(transfer_id) {
         state.cancel_queue_item(item_id);
     }
-    state.send_sftp(session_id, SftpCommand::CancelTransfer { transfer_id });
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::CancelTransfer { transfer_id }),
+        "cancel-transfer",
+    )?;
     Ok(())
 }
 
@@ -281,7 +302,10 @@ pub fn sftp_mkdir(
     session_id: u64,
     path: String,
 ) -> Result<(), CommandError> {
-    state.send_sftp(session_id, SftpCommand::MkDir(path));
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::MkDir(path)),
+        "mkdir",
+    )?;
     Ok(())
 }
 
@@ -294,7 +318,10 @@ pub fn sftp_rename(
     from: String,
     to: String,
 ) -> Result<(), CommandError> {
-    state.send_sftp(session_id, SftpCommand::Rename { from, to });
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::Rename { from, to }),
+        "rename",
+    )?;
     Ok(())
 }
 
@@ -307,12 +334,32 @@ pub fn sftp_delete(
     session_id: u64,
     path: String,
 ) -> Result<(), CommandError> {
+    delete_remote(&state, session_id, path)
+}
+
+/// Body of [`sftp_delete`], split out so the transfer-owner cleanup on enqueue failure
+/// is unit-testable without a Tauri runtime (#37). If `send_sftp` rejects the command,
+/// the transfer id allocated by `next_transfer` is released again, so no phantom
+/// progress state leaks for a delete that never started.
+pub(crate) fn delete_remote(
+    state: &GuiState,
+    session_id: u64,
+    path: String,
+) -> Result<(), CommandError> {
     let transfer_id = state.next_transfer(session_id);
-    state.send_sftp(
-        session_id,
-        SftpCommand::DeleteWithProgress { path, transfer_id },
-    );
-    Ok(())
+    match require_enqueued(
+        state.send_sftp(
+            session_id,
+            SftpCommand::DeleteWithProgress { path, transfer_id },
+        ),
+        "delete",
+    ) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            state.release_transfer(transfer_id);
+            Err(e)
+        }
+    }
 }
 
 /// Read a remote file's preview bytes (tech-gui.md §4.2); arrives as `file-preview`.
@@ -323,7 +370,10 @@ pub fn sftp_preview(
     session_id: u64,
     path: String,
 ) -> Result<(), CommandError> {
-    state.send_sftp(session_id, SftpCommand::ReadPreview(path));
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::ReadPreview(path)),
+        "preview",
+    )?;
     Ok(())
 }
 
@@ -345,7 +395,10 @@ pub fn sftp_read_file(
     session_id: u64,
     path: String,
 ) -> Result<(), CommandError> {
-    state.send_sftp(session_id, SftpCommand::ReadFile(path));
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::ReadFile(path)),
+        "read-file",
+    )?;
     Ok(())
 }
 
@@ -358,7 +411,10 @@ pub fn sftp_write_file(
     path: String,
     content: String,
 ) -> Result<(), CommandError> {
-    state.send_sftp(session_id, SftpCommand::WriteFile { path, content });
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::WriteFile { path, content }),
+        "write-file",
+    )?;
     Ok(())
 }
 
@@ -754,6 +810,25 @@ pub async fn sftp_remove_temp_file(path: String) -> Result<(), CommandError> {
 mod tests {
     use super::remove_local_entry;
     use std::path::{Path, PathBuf};
+
+    /// The enqueue guard maps `send_sftp == false` to a clear user-facing error (#37);
+    /// the full delete-path flow (unknown session -> Err + no owner entry) is covered
+    /// by state.rs's transfer_owner tests, which can see the private map.
+    #[test]
+    fn require_enqueued_maps_false_to_a_clear_error() {
+        assert!(super::require_enqueued(true, "list").is_ok());
+        let err = super::require_enqueued(false, "delete").unwrap_err();
+        assert!(
+            err.message.contains("delete"),
+            "names the failed command: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("could not be queued"),
+            "explains the failure: {}",
+            err.message
+        );
+    }
 
     /// Unique scratch directory under the system temp dir (no tempfile dep).
     fn scratch_dir(name: &str) -> PathBuf {

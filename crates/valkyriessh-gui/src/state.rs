@@ -743,6 +743,16 @@ impl GuiState {
         id
     }
 
+    /// Release a transfer-owner mapping allocated by [`next_transfer`] when the command
+    /// that requested it never reached the manager (#37), so no phantom progress state
+    /// leaks. The id itself stays consumed — only the routing entry is dropped.
+    pub fn release_transfer(&self, transfer_id: TransferId) {
+        self.transfer_owner
+            .lock()
+            .expect("transfer_owner lock poisoned")
+            .remove(&transfer_id);
+    }
+
     /// The session that owns a transfer id, for progress routing (§3.4/§4.1).
     pub fn transfer_session(&self, transfer_id: TransferId) -> Option<SessionId> {
         self.transfer_owner
@@ -881,6 +891,52 @@ mod tests {
         assert_eq!(state.transfer_session(t1), None);
         assert_eq!(state.transfer_session(t3), None);
         assert_eq!(state.transfer_session(t2), Some(b));
+    }
+
+    /// `release_transfer` drops exactly one routing entry — the rest of the map stays
+    /// intact (#37).
+    #[test]
+    fn release_transfer_drops_only_the_released_mapping() {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+
+        let keep = state.next_transfer(7);
+        let released = state.next_transfer(8);
+        assert_eq!(state.transfer_session(released), Some(8));
+
+        state.release_transfer(released);
+        assert_eq!(state.transfer_session(released), None);
+        assert_eq!(state.transfer_session(keep), Some(7));
+        assert_eq!(
+            state.transfer_owner.lock().unwrap().len(),
+            1,
+            "the owner map is back to baseline"
+        );
+    }
+
+    /// The delete path against an unknown session reports Err and releases the transfer
+    /// id it allocated, so no phantom progress state leaks (#37). The pre-existing entry
+    /// owned by another session proves the map returns to its baseline.
+    #[test]
+    fn delete_on_unknown_session_errors_and_leaves_no_transfer_owner_entry() {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+        let keep = state.next_transfer(7);
+
+        let err = crate::commands::sftp::delete_remote(&state, 999, "/remote/file".into())
+            .expect_err("an unknown session cannot enqueue");
+        assert!(
+            err.message.contains("could not be queued"),
+            "user-visible message: {}",
+            err.message
+        );
+        // The delete path allocated one transfer id and must have released it again.
+        assert_eq!(
+            state.transfer_owner.lock().unwrap().len(),
+            1,
+            "transfer_owner is back to baseline"
+        );
+        assert_eq!(state.transfer_session(keep), Some(7));
     }
 
     // A remote exit must prune the core PtyManager slot (the ended task never removes

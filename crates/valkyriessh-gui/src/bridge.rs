@@ -527,21 +527,30 @@ pub async fn forward_sftp_events(
                 if let Some((next_item, next_transfer_id)) =
                     state.report_queue_item(item_id, result.clone())
                 {
-                    let command = match next_item.direction {
-                        valkyriessh_core::ssh::transfer_queue::TransferDirection::Upload => {
-                            SftpCommand::Upload {
-                                local: next_item.source,
-                                remote: next_item.target,
-                                transfer_id: next_transfer_id,
-                            }
-                        }
-                        valkyriessh_core::ssh::transfer_queue::TransferDirection::Download => {
-                            SftpCommand::Download {
-                                remote: next_item.source,
-                                local: next_item.target,
-                                transfer_id: next_transfer_id,
-                            }
-                        }
+                    use valkyriessh_core::ssh::transfer_queue::TransferDirection;
+                    let is_directory = next_item.label.starts_with("upload dir ")
+                        || next_item.label.starts_with("download dir ");
+                    let command = match (next_item.direction, is_directory) {
+                        (TransferDirection::Upload, true) => SftpCommand::UploadDir {
+                            local: next_item.source,
+                            remote: next_item.target,
+                            transfer_id: next_transfer_id,
+                        },
+                        (TransferDirection::Upload, false) => SftpCommand::Upload {
+                            local: next_item.source,
+                            remote: next_item.target,
+                            transfer_id: next_transfer_id,
+                        },
+                        (TransferDirection::Download, true) => SftpCommand::DownloadDir {
+                            remote: next_item.source,
+                            local: next_item.target,
+                            transfer_id: next_transfer_id,
+                        },
+                        (TransferDirection::Download, false) => SftpCommand::Download {
+                            remote: next_item.source,
+                            local: next_item.target,
+                            transfer_id: next_transfer_id,
+                        },
                     };
                     state.send_sftp(next_item.session_id, command);
                 }

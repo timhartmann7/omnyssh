@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tauri::Manager;
 use tauri::{AppHandle, State};
 use tokio::sync::mpsc;
-use valkyriessh_core::event::{CoreEvent, SessionId, TransferId};
+use valkyriessh_core::event::{CoreEvent, TransferId};
 use valkyriessh_core::ssh::identity;
 use valkyriessh_core::ssh::password::Prompter;
 use valkyriessh_core::ssh::sftp::{
@@ -215,21 +215,28 @@ pub fn sftp_queue_retry(state: State<'_, GuiState>, id: u64) -> Result<(), Comma
             queue.activate_next(item.session_id)
         };
         if let Some(active_id) = active {
-            if let Some(transfer_id) = state.transfer_for_queue_item(active_id) {
-                // Rebuild the command from the item's paths.
-                let cmd = match item.direction {
+            let active_item = state
+                .transfer_queue_items()
+                .into_iter()
+                .find(|entry| entry.id == active_id);
+            if let (Some(active_item), Some(transfer_id)) =
+                (active_item, state.transfer_for_queue_item(active_id))
+            {
+                // Dispatch the item that was actually activated; another pending item
+                // may precede the one the user manually retried.
+                let cmd = match active_item.direction {
                     TransferDirection::Upload => SftpCommand::Upload {
-                        local: item.source.clone(),
-                        remote: item.target.clone(),
+                        local: active_item.source,
+                        remote: active_item.target,
                         transfer_id,
                     },
                     TransferDirection::Download => SftpCommand::Download {
-                        remote: item.source.clone(),
-                        local: item.target.clone(),
+                        remote: active_item.source,
+                        local: active_item.target,
                         transfer_id,
                     },
                 };
-                state.send_sftp(item.session_id, cmd);
+                state.send_sftp(active_item.session_id, cmd);
             }
         }
     }

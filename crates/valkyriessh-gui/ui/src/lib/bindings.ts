@@ -859,6 +859,31 @@ async vaultLock() : Promise<VaultStatus> {
  */
 async vaultDecline() : Promise<void> {
     await TAURI_INVOKE("vault_decline");
+},
+/**
+ * Health snapshot for the (future) assistant screen (#17). Deterministic — this never
+ * touches the network, so it is safe to call at any time.
+ */
+async aiHealth() : Promise<Result<AiHealthDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_health") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * One chat turn (#17). Never silently succeeds while disabled or unconfigured — a
+ * typed `AiCommandError` carries the reason instead. Empty input is rejected before
+ * the config is even read.
+ */
+async aiChat(message: string) : Promise<Result<AiChatDto, AiCommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_chat", { message }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -931,6 +956,49 @@ updateAvailable: "update-available"
 
 /** user-defined types **/
 
+/**
+ * What the configured AI provider can do right now (#17, Phase-2a). Mirrors the core
+ * `Capabilities`; null in `ai_health` while the assistant is disabled or unconfigured.
+ */
+export type AiCapabilitiesDto = { chat: boolean; timeoutSecs: number; maxOutputTokens: number }
+/**
+ * One assistant reply from `ai_chat` (#17, Phase-2a).
+ */
+export type AiChatDto = { reply: string; model: string }
+/**
+ * Typed error crossing the `ai_chat` IPC boundary. Unlike the generic `CommandError`,
+ * the `kind` lets the UI distinguish "assistant is off" from "endpoint failed" without
+ * string-matching the message.
+ */
+export type AiCommandError = { kind: AiErrorKindDto; message: string }
+/**
+ * Machine-readable reason `ai_chat` refused (#17). The future settings screen switches
+ * on `kind`; `message` is the human-facing text.
+ */
+export type AiErrorKindDto = 
+/**
+ * The assistant is disabled — the default state; chat never silently succeeds.
+ */
+"disabled" | 
+/**
+ * Enabled but no model configured; the app refuses to guess one.
+ */
+"notConfigured" | 
+/**
+ * The input was rejected before any request (e.g. an empty message).
+ */
+"invalidInput" | 
+/**
+ * The provider or endpoint failed (transport, HTTP status, timeout).
+ */
+"provider"
+/**
+ * Snapshot returned by `ai_health` (#17, Phase-2a): whether the assistant is enabled,
+ * whether its endpoint is loopback-only, the privacy warning for a non-loopback
+ * endpoint, and (only when enabled *and* configured) the provider capabilities.
+ * Deterministic — no network call happens here.
+ */
+export type AiHealthDto = { enabled: boolean; endpointLoopback: boolean; privacyWarning: string | null; capabilities: AiCapabilitiesDto | null }
 export type CommandError = { message: string }
 /**
  * Live connection state for a host (tech-gui.md §4.1). Internally tagged so the

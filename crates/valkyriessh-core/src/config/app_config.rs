@@ -11,6 +11,9 @@ pub struct AppConfig {
     pub keybindings: KeybindingsConfig,
     pub auto_key_setup: AutoKeySetupConfig,
     pub update: UpdateConfig,
+    /// Optional local AI assistant (#17, Phase-2a). Disabled by default; the default
+    /// endpoint is loopback-only. Nothing in this section starts automatically.
+    pub ai: AiConfig,
 }
 
 /// General / runtime settings.
@@ -186,6 +189,70 @@ impl Default for UpdateConfig {
     }
 }
 
+/// Optional lightweight AI assistant settings (#17, Phase-2a).
+///
+/// Persisted in the config file's `[ai]` section, mirroring `[update]`/`[general]`.
+/// Disabled by default and loopback-only by default: no request ever leaves the
+/// machine unless the user explicitly enables the assistant AND points it at a
+/// non-loopback endpoint (which [`crate::ai::privacy_warning`] then flags for the UI).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    /// Master switch. `false` means every provider call fails with a typed error;
+    /// nothing in this section is ever active without it.
+    pub enabled: bool,
+    /// OpenAI-compatible base URL (the client appends `/chat/completions`).
+    /// Default points at a local loopback server; remote endpoints require
+    /// `enabled = true` explicitly and carry a privacy warning in the UI layer.
+    pub endpoint_url: String,
+    /// Model name to request. Empty means "not configured" — chats fail with a
+    /// typed error rather than guessing a model.
+    pub model: String,
+    /// Per-request wall-clock bound (seconds). Cancellation is timeout-only.
+    pub timeout_secs: u64,
+    /// Upper bound on generated tokens per reply.
+    pub max_output_tokens: u32,
+}
+
+impl AiConfig {
+    /// Inclusive bounds [`Self::sanitized`] clamps into. Out-of-range values are
+    /// clamped (never rejected), so a hand-edited config can neither hang a request
+    /// nor ask for an unbounded one.
+    pub const MIN_TIMEOUT_SECS: u64 = 5;
+    pub const MAX_TIMEOUT_SECS: u64 = 300;
+    pub const MIN_OUTPUT_TOKENS: u32 = 64;
+    pub const MAX_OUTPUT_TOKENS: u32 = 8192;
+
+    /// A copy with `timeout_secs` and `max_output_tokens` clamped into the bounds
+    /// above. Providers and diagnostics always go through this, so the effective
+    /// request duration/token ceiling is bounded regardless of what is on disk.
+    pub fn sanitized(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            endpoint_url: self.endpoint_url.clone(),
+            model: self.model.clone(),
+            timeout_secs: self
+                .timeout_secs
+                .clamp(Self::MIN_TIMEOUT_SECS, Self::MAX_TIMEOUT_SECS),
+            max_output_tokens: self
+                .max_output_tokens
+                .clamp(Self::MIN_OUTPUT_TOKENS, Self::MAX_OUTPUT_TOKENS),
+        }
+    }
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint_url: String::from("http://127.0.0.1:8080/v1"),
+            model: String::new(),
+            timeout_secs: 30,
+            max_output_tokens: 2048,
+        }
+    }
+}
+
 impl Default for KeybindingsConfig {
     fn default() -> Self {
         Self {
@@ -314,6 +381,16 @@ pub fn save_update_config(update: &UpdateConfig) -> anyhow::Result<()> {
     persist_config(move |config| config.update = update)
 }
 
+/// Saves the AI assistant preferences to the config file's `[ai]` section.
+/// Mirrors [`save_update_config`]; the GUI commands land in a follow-up PR (#17).
+///
+/// # Errors
+/// Returns an error if the config file cannot be written or parsed.
+pub fn save_ai_config(ai: &AiConfig) -> anyhow::Result<()> {
+    let ai = ai.clone();
+    persist_config(move |config| config.ai = ai)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +476,64 @@ mod tests {
             .unwrap_or_else(|e| panic!("final config must parse as TOML: {e}\n{content}"));
         assert_eq!(cfg.general.refresh_interval, 99);
         assert_eq!(cfg.ui.theme, "nord");
+    }
+
+    #[test]
+    fn ai_config_defaults_to_disabled_loopback() {
+        let cfg = AiConfig::default();
+        assert!(
+            !cfg.enabled,
+            "the assistant must never be enabled by default (#17)"
+        );
+        assert_eq!(cfg.endpoint_url, "http://127.0.0.1:8080/v1");
+        assert!(cfg.model.is_empty());
+        assert_eq!(cfg.timeout_secs, 30);
+        assert_eq!(cfg.max_output_tokens, 2048);
+    }
+
+    /// A config file written before the `[ai]` section existed must still parse,
+    /// falling back to the disabled default (same obligation as `[update]`).
+    #[test]
+    fn config_without_ai_section_parses() {
+        let cfg: AppConfig = toml::from_str("[ui]\ntheme = \"nord\"\n").unwrap();
+        assert!(!cfg.ai.enabled);
+        assert_eq!(cfg.ai.endpoint_url, "http://127.0.0.1:8080/v1");
+    }
+
+    #[test]
+    fn ai_config_round_trips_through_toml() {
+        let mut cfg = AppConfig::default();
+        cfg.ai.enabled = true;
+        cfg.ai.endpoint_url = "http://127.0.0.1:9000/v1".to_string();
+        cfg.ai.model = "llama3".to_string();
+
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&serialized).unwrap();
+        assert!(parsed.ai.enabled);
+        assert_eq!(parsed.ai.endpoint_url, "http://127.0.0.1:9000/v1");
+        assert_eq!(parsed.ai.model, "llama3");
+    }
+
+    /// Out-of-range bounds are clamped, not rejected: a hand-edited config can
+    /// neither ask for an unbounded request nor a zero-second timeout (#17).
+    #[test]
+    fn ai_config_sanitized_clamps_out_of_range_bounds() {
+        let cfg = AiConfig {
+            timeout_secs: 0,
+            max_output_tokens: 0,
+            ..AiConfig::default()
+        };
+        let clamped = cfg.sanitized();
+        assert_eq!(clamped.timeout_secs, AiConfig::MIN_TIMEOUT_SECS);
+        assert_eq!(clamped.max_output_tokens, AiConfig::MIN_OUTPUT_TOKENS);
+
+        let huge = AiConfig {
+            timeout_secs: u64::MAX,
+            max_output_tokens: u32::MAX,
+            ..AiConfig::default()
+        };
+        let clamped = huge.sanitized();
+        assert_eq!(clamped.timeout_secs, AiConfig::MAX_TIMEOUT_SECS);
+        assert_eq!(clamped.max_output_tokens, AiConfig::MAX_OUTPUT_TOKENS);
     }
 }

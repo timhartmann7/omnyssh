@@ -857,16 +857,20 @@ pub(crate) fn forwards_agent(host: &Host) -> bool {
 /// Whether an agent answers locally: on unix, whether one answers at
 /// `SSH_AUTH_SOCK` — the variable outlives an agent that has stopped. A local
 /// connect, so it costs nothing to ask.
+/// Crate-visible so the AI diagnostics (#17) reuse the same probe instead of
+/// forking a second definition of "an agent answers locally".
 #[cfg(unix)]
-fn agent_running() -> bool {
+pub(crate) fn agent_running() -> bool {
     std::env::var_os("SSH_AUTH_SOCK")
         .is_some_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
 }
 
 /// The OpenSSH agent service's pipe, or a running PuTTY Pageant: the two ways
 /// an agent answers on Windows. Both probes fail at once when nothing listens.
+/// Crate-visible so the AI diagnostics (#17) reuse the same probe (incl. the
+/// wave-6 Pageant check) instead of forking a second definition.
 #[cfg(windows)]
-fn agent_running() -> bool {
+pub(crate) fn agent_running() -> bool {
     tokio::net::windows::named_pipe::ClientOptions::new()
         .open(AGENT_PIPE)
         .is_ok()

@@ -6,7 +6,7 @@ members = ["crates/valkyriessh-core", "crates/valkyriessh", "crates/valkyriessh-
 default-members = ["crates/valkyriessh-core", "crates/valkyriessh"]
 
 [workspace.package]
-version = "2.6.1"
+version = "2.6.2"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"

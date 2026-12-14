@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(a, 0);
         assert_eq!(b, 1);
         assert_eq!(q.items().len(), 2);
-        assert!(q.is_idle() == false);
+        assert!(!q.is_idle());
     }
 
     #[test]

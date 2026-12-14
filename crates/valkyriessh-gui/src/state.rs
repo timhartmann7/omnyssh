@@ -467,14 +467,10 @@ impl GuiState {
     /// Dispatch the active queue item. A closed session or full command channel is
     /// reported to the queue instead of leaving an item stuck as Active; bounded
     /// retries then advance the session to its next item.
-    pub fn dispatch_queue_item(
-        &self,
-        mut item: QueueItem,
-        mut transfer_id: TransferId,
-    ) {
+    pub fn dispatch_queue_item(&self, mut item: QueueItem, mut transfer_id: TransferId) {
         loop {
-            let is_directory = item.label.starts_with("upload dir ")
-                || item.label.starts_with("download dir ");
+            let is_directory =
+                item.label.starts_with("upload dir ") || item.label.starts_with("download dir ");
             let command = match (item.direction, is_directory) {
                 (TransferDirection::Upload, true) => SftpCommand::UploadDir {
                     local: item.source.clone(),

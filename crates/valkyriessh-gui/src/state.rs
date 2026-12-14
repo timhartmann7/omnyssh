@@ -90,7 +90,7 @@ pub struct GuiState {
     queue_item_of_transfer: Mutex<HashMap<TransferId, u64>>,
     /// Global SFTP transfer queue (issue #12): every upload/download goes through it,
     /// one active item per session at a time, with retry on failure.
-    queue: Mutex<TransferQueue>,
+    pub(crate) queue: Mutex<TransferQueue>,
     /// Monotonic source for GUI-allocated transfer ids (§3.4).
     next_transfer_id: AtomicU64,
     /// One-shot latch so the startup update check fires once, on the frontend's first
@@ -531,7 +531,7 @@ impl GuiState {
     /// Report the outcome of a finished transfer back into the queue (issue #12):
     /// `Ok` marks it done, `Err` retries it within its budget. The queue then activates
     /// the session's next pending item so transfers keep flowing without user action.
-    pub fn report_queue_item(&self, item_id: u64, result: Result<(), String>) {
+    pub fn report_queue_item(&self, item_id: u64, result: Result<(), String>) -> Option<(QueueItem, TransferId)> {
         let mut queue = self.queue.lock().expect("queue lock poisoned");
         // Remember the session before reporting: after `report` the item may be Done or
         // Cancelled and no longer locatable by id alone.
@@ -543,9 +543,16 @@ impl GuiState {
         queue.report(item_id, result);
         // Keep the session's queue moving: dispatch its next pending item (a failed
         // item with retries left is pending again; a Done/Cancelled slot is free).
-        if let Some(sid) = session_id {
-            queue.activate_next(sid);
-        }
+        let sid = session_id?;
+        let next_id = queue.activate_next(sid)?;
+        let item = queue.items().iter().find(|item| item.id == next_id)?.clone();
+        let transfer_id = self
+            .queue_item_of_transfer
+            .lock()
+            .expect("queue_item_of_transfer lock poisoned")
+            .iter()
+            .find_map(|(transfer_id, mapped_item)| (*mapped_item == next_id).then_some(*transfer_id))?;
+        Some((item, transfer_id))
     }
 
     /// Cancel the transfer a live SFTP session is running; unknown ids are a no-op.
@@ -600,9 +607,8 @@ impl GuiState {
         let mut queue = self.queue.lock().expect("queue lock poisoned");
         let ids: Vec<u64> = queue
             .items_for_session(session_id)
-            .iter()
-            .map(|i| i.id)
-            .copied()
+            .into_iter()
+            .map(|item| item.id)
             .collect();
         for id in ids {
             queue.cancel(id);

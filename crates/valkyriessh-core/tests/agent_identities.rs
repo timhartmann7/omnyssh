@@ -151,7 +151,11 @@ impl Server {
         // Fingerprint, not whole-key equality: russh 0.65 agent keys carry a
         // comment the file-loaded ones do not, and PublicKey equality includes it.
         let fp = key.fingerprint(russh::keys::HashAlg::Sha256);
-        if self.accepted.as_ref().is_some_and(|k| k.fingerprint(russh::keys::HashAlg::Sha256) == fp) {
+        if self
+            .accepted
+            .as_ref()
+            .is_some_and(|k| k.fingerprint(russh::keys::HashAlg::Sha256) == fp)
+        {
             Auth::Accept
         } else {
             Auth::reject()
@@ -206,7 +210,10 @@ fn names(offers: &Mutex<Vec<PublicKey>>) -> Vec<&'static str> {
             KEYS.into_iter()
                 // Fingerprint: russh 0.65 agent/server keys carry a comment,
                 // file-loaded ones do not, and PublicKey equality includes it.
-                .find(|name| public(name).fingerprint(russh::keys::HashAlg::Sha256) == key.fingerprint(russh::keys::HashAlg::Sha256))
+                .find(|name| {
+                    public(name).fingerprint(russh::keys::HashAlg::Sha256)
+                        == key.fingerprint(russh::keys::HashAlg::Sha256)
+                })
                 .unwrap_or("?")
         })
         .collect()

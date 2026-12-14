@@ -751,174 +751,26 @@
     style:transform={lift ? `translate(${lift.dx}px, ${lift.dy}px)` : undefined}
   >
     <Surface class="flex h-full flex-col gap-4 px-5 py-4 transition-colors hover:border-strong {lift ? 'shadow-soft' : ''}">
-      <!-- Single-row header: status dot + host name · address on the left,
-           uptime + hover-revealed management controls on the right. -->
-      <div class="flex min-w-0 items-center justify-between gap-2">
-        <div
-          class="flex min-w-0 items-center gap-2"
-          title="{card.host.user}@{displayHostname(card.host.hostname, $streamerMode)}:{card.host.port}"
-        >
-          <span class="shrink-0">
-            <StatusDot status={card.overall} size={9} label="{card.host.name} status" />
-          </span>
-          <span class="truncate text-[15px] font-semibold tracking-tight text-fg" title={card.host.name}>
-            {card.host.name}
-          </span>
-          <span class="shrink-0 text-faint">·</span>
-          <span class="truncate font-mono text-xs text-faint">
-            {displayHostname(card.host.hostname, $streamerMode)}
-          </span>
-          {#if card.host.source === 'sshConfig'}
-            <span
-              class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
-              title="Imported from ~/.ssh/config — editing saves your own copy, which takes priority"
-            >
-              ssh config
-            </span>
-          {/if}
-          {#if card.host.passwordAuthDisabled === true}
-            <span
-              class="inline-flex shrink-0 items-center rounded-full border border-default p-1 text-faint"
-              role="img"
-              title="Key login only"
-              aria-label="Key login only"
-            >
-              <Icon name="shield" size={10} />
-            </span>
-          {:else if card.host.passwordAuthDisabled === false}
-            <button
-              type="button"
-              class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-warn px-1.5 py-0.5 text-[10px] text-status-warn hover:bg-surface-inset"
-              title="Key login works, but the server still accepts passwords. Turn off password login…"
-              onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: true })}
-            >
-              Password on
-            </button>
-          {/if}
-          {#if card.host.environment === 'production'}
-            <span
-              class="inline-flex shrink-0 items-center rounded bg-status-crit/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-crit"
-              title="Production environment (requires confirmation for multi-host snippets)"
-            >
-              PROD
-            </span>
-          {:else if card.host.environment === 'staging'}
-            <span
-              class="inline-flex shrink-0 items-center rounded bg-status-warn/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-warn"
-              title="Staging environment"
-            >
-              STAGING
-            </span>
-          {:else if card.host.environment === 'development'}
-            <span
-              class="inline-flex shrink-0 items-center rounded bg-surface-inset px-1.5 py-0.5 text-[10px] font-medium uppercase text-muted"
-              title="Development environment"
-            >
-              DEV
-            </span>
-          {/if}
-          {#if card.host.readOnly}
-            <span
-              class="inline-flex shrink-0 items-center rounded border border-status-warn/40 px-1.5 py-0.5 text-[10px] font-medium uppercase text-status-warn"
-              title="Read-only policy (blocks automated snippet runs)"
-            >
-              RO
-            </span>
-          {/if}
-        </div>
-
-        <div class="flex shrink-0 items-center gap-0.5">
-          {#if card.uptime}
-            <span class="mr-1.5 text-xs tabular-nums text-muted">up {card.uptime}</span>
-          {/if}
-          {#if card.host.source === 'manual' && !card.host.hasKey}
-            <button
-              type="button"
-              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
-              title="Set up an SSH key for {card.host.name}"
-              aria-label="Set up an SSH key for {card.host.name}"
-              onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: false })}
-            >
-              <Icon name="key" size={13} />
-            </button>
-          {/if}
-          {#if card.host.monitoring === 'ssh'}
-            <button
-              type="button"
-              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
-              title="Containers (Docker/Podman) on {card.host.name}"
-              aria-label="Containers on {card.host.name}"
-              onclick={() => (dialog = { kind: 'containers', host: card.host })}
-            >
-              <Icon name="terminal" size={13} />
-            </button>
-            <button
-              type="button"
-              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
-              title="systemd services & journals on {card.host.name}"
-              aria-label="systemd services on {card.host.name}"
-              onclick={() => (dialog = { kind: 'systemd', host: card.host })}
-            >
-              <Icon name="play" size={13} />
-            </button>
-            <button
-              type="button"
-              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
-              title="Metric history & alerts for {card.host.name}"
-              aria-label="Metric history & alerts for {card.host.name}"
-              onclick={() => (dialog = { kind: 'history', host: card.host })}
-            >
-              <Icon name="shield" size={13} />
-            </button>
-            <button
-              type="button"
-              class="{iconBtn} {$metricThresholds[card.host.name]
-                ? 'text-accent opacity-100'
-                : 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100'}"
-              title="Alert thresholds for {card.host.name}"
-              aria-label="Alert thresholds for {card.host.name}"
-              onclick={() => openThresholds(card.host)}
-            >
-              <Icon name="settings" size={13} />
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
-            title={hiddenSet.has(card.host.name)
-              ? `Unhide ${card.host.name} on dashboard`
-              : `Hide ${card.host.name} from dashboard`}
-            aria-label={hiddenSet.has(card.host.name)
-              ? `Unhide ${card.host.name}`
-              : `Hide ${card.host.name}`}
-            onclick={() => dashboardView.toggleHiddenHost(card.host.name)}
+      <!-- Two-row header:
+           Row 1: status dot + server name on the left, drag grip on the right (full width for name).
+           Row 2: hostname, badges, uptime on the left, management/action icons on the right. -->
+      <div class="flex min-w-0 flex-col gap-1.5">
+        <div class="flex min-w-0 items-center justify-between gap-2">
+          <div
+            class="flex min-w-0 items-center gap-2"
+            title="{card.host.user}@{displayHostname(card.host.hostname, $streamerMode)}:{card.host.port}"
           >
-            <Icon name="eye" size={13} />
-          </button>
-          <button
-            type="button"
-            class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
-            title="Edit {card.host.name}"
-            aria-label="Edit {card.host.name}"
-            onclick={() => (dialog = { kind: 'edit', host: card.host })}
-          >
-            <Icon name="edit" size={13} />
-          </button>
-          {#if card.host.source === 'manual'}
-            <button
-              type="button"
-              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
-              title="Delete {card.host.name}"
-              aria-label="Delete {card.host.name}"
-              onclick={() => (dialog = { kind: 'delete', host: card.host })}
-            >
-              <Icon name="trash" size={13} />
-            </button>
-          {/if}
+            <span class="shrink-0">
+              <StatusDot status={card.overall} size={9} label="{card.host.name} status" />
+            </span>
+            <span class="truncate text-[15px] font-semibold tracking-tight text-fg" title={card.host.name}>
+              {card.host.name}
+            </span>
+          </div>
           <button
             type="button"
             data-grip
-            class="{iconBtn} -mr-1.5 touch-none focus-visible:opacity-100 group-hover/card:opacity-100 {lift
+            class="{iconBtn} -mr-1.5 shrink-0 touch-none focus-visible:opacity-100 group-hover/card:opacity-100 {lift
               ? 'cursor-grabbing opacity-100'
               : 'cursor-grab opacity-0'}"
             title="Drag to reorder"
@@ -933,6 +785,164 @@
           >
             <Icon name="grip" size={13} />
           </button>
+        </div>
+
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div
+            class="flex min-w-0 flex-wrap items-center gap-1.5"
+            title="{card.host.user}@{displayHostname(card.host.hostname, $streamerMode)}:{card.host.port}"
+          >
+            <span class="truncate font-mono text-xs text-faint">
+              {displayHostname(card.host.hostname, $streamerMode)}
+            </span>
+            {#if card.host.source === 'sshConfig'}
+              <span
+                class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
+                title="Imported from ~/.ssh/config — editing saves your own copy, which takes priority"
+              >
+                ssh config
+              </span>
+            {/if}
+            {#if card.host.passwordAuthDisabled === true}
+              <span
+                class="inline-flex shrink-0 items-center rounded-full border border-default p-1 text-faint"
+                role="img"
+                title="Key login only"
+                aria-label="Key login only"
+              >
+                <Icon name="shield" size={10} />
+              </span>
+            {:else if card.host.passwordAuthDisabled === false}
+              <button
+                type="button"
+                class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-warn px-1.5 py-0.5 text-[10px] text-status-warn hover:bg-surface-inset"
+                title="Key login works, but the server still accepts passwords. Turn off password login…"
+                onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: true })}
+              >
+                Password on
+              </button>
+            {/if}
+            {#if card.host.environment === 'production'}
+              <span
+                class="inline-flex shrink-0 items-center rounded bg-status-crit/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-crit"
+                title="Production environment (requires confirmation for multi-host snippets)"
+              >
+                PROD
+              </span>
+            {:else if card.host.environment === 'staging'}
+              <span
+                class="inline-flex shrink-0 items-center rounded bg-status-warn/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-status-warn"
+                title="Staging environment"
+              >
+                STAGING
+              </span>
+            {:else if card.host.environment === 'development'}
+              <span
+                class="inline-flex shrink-0 items-center rounded bg-surface-inset px-1.5 py-0.5 text-[10px] font-medium uppercase text-muted"
+                title="Development environment"
+              >
+                DEV
+              </span>
+            {/if}
+            {#if card.host.readOnly}
+              <span
+                class="inline-flex shrink-0 items-center rounded border border-status-warn/40 px-1.5 py-0.5 text-[10px] font-medium uppercase text-status-warn"
+                title="Read-only policy (blocks automated snippet runs)"
+              >
+                RO
+              </span>
+            {/if}
+            {#if card.uptime}
+              <span class="text-xs tabular-nums text-muted">· up {card.uptime}</span>
+            {/if}
+          </div>
+
+          <div class="flex shrink-0 items-center gap-0.5">
+            {#if card.host.source === 'manual' && !card.host.hasKey}
+              <button
+                type="button"
+                class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+                title="Set up an SSH key for {card.host.name}"
+                aria-label="Set up an SSH key for {card.host.name}"
+                onclick={() => (dialog = { kind: 'keySetup', host: card.host, rerun: false })}
+              >
+                <Icon name="key" size={13} />
+              </button>
+            {/if}
+            {#if card.host.monitoring === 'ssh'}
+              <button
+                type="button"
+                class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+                title="Containers (Docker/Podman) on {card.host.name}"
+                aria-label="Containers on {card.host.name}"
+                onclick={() => (dialog = { kind: 'containers', host: card.host })}
+              >
+                <Icon name="terminal" size={13} />
+              </button>
+              <button
+                type="button"
+                class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+                title="systemd services & journals on {card.host.name}"
+                aria-label="systemd services on {card.host.name}"
+                onclick={() => (dialog = { kind: 'systemd', host: card.host })}
+              >
+                <Icon name="play" size={13} />
+              </button>
+              <button
+                type="button"
+                class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+                title="Metric history & alerts for {card.host.name}"
+                aria-label="Metric history & alerts for {card.host.name}"
+                onclick={() => (dialog = { kind: 'history', host: card.host })}
+              >
+                <Icon name="shield" size={13} />
+              </button>
+              <button
+                type="button"
+                class="{iconBtn} {$metricThresholds[card.host.name]
+                  ? 'text-accent opacity-100'
+                  : 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100'}"
+                title="Alert thresholds for {card.host.name}"
+                aria-label="Alert thresholds for {card.host.name}"
+                onclick={() => openThresholds(card.host)}
+              >
+                <Icon name="settings" size={13} />
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title={hiddenSet.has(card.host.name)
+                ? `Unhide ${card.host.name} on dashboard`
+                : `Hide ${card.host.name} from dashboard`}
+              aria-label={hiddenSet.has(card.host.name)
+                ? `Unhide ${card.host.name}`
+                : `Hide ${card.host.name}`}
+              onclick={() => dashboardView.toggleHiddenHost(card.host.name)}
+            >
+              <Icon name="eye" size={13} />
+            </button>
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title="Edit {card.host.name}"
+              aria-label="Edit {card.host.name}"
+              onclick={() => (dialog = { kind: 'edit', host: card.host })}
+            >
+              <Icon name="edit" size={13} />
+            </button>
+            {#if card.host.source === 'manual'}
+              <button
+                type="button"
+                class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+                title="Delete {card.host.name}"
+                aria-label="Delete {card.host.name}"
+                onclick={() => (dialog = { kind: 'delete', host: card.host })}
+              >
+                <Icon name="trash" size={13} />
+              </button>
+            {/if}
+          </div>
         </div>
       </div>
 

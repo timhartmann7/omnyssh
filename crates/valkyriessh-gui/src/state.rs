@@ -531,7 +531,11 @@ impl GuiState {
     /// Report the outcome of a finished transfer back into the queue (issue #12):
     /// `Ok` marks it done, `Err` retries it within its budget. The queue then activates
     /// the session's next pending item so transfers keep flowing without user action.
-    pub fn report_queue_item(&self, item_id: u64, result: Result<(), String>) -> Option<(QueueItem, TransferId)> {
+    pub fn report_queue_item(
+        &self,
+        item_id: u64,
+        result: Result<(), String>,
+    ) -> Option<(QueueItem, TransferId)> {
         let mut queue = self.queue.lock().expect("queue lock poisoned");
         // Remember the session before reporting: after `report` the item may be Done or
         // Cancelled and no longer locatable by id alone.
@@ -545,13 +549,19 @@ impl GuiState {
         // item with retries left is pending again; a Done/Cancelled slot is free).
         let sid = session_id?;
         let next_id = queue.activate_next(sid)?;
-        let item = queue.items().iter().find(|item| item.id == next_id)?.clone();
+        let item = queue
+            .items()
+            .iter()
+            .find(|item| item.id == next_id)?
+            .clone();
         let transfer_id = self
             .queue_item_of_transfer
             .lock()
             .expect("queue_item_of_transfer lock poisoned")
             .iter()
-            .find_map(|(transfer_id, mapped_item)| (*mapped_item == next_id).then_some(*transfer_id))?;
+            .find_map(|(transfer_id, mapped_item)| {
+                (*mapped_item == next_id).then_some(*transfer_id)
+            })?;
         Some((item, transfer_id))
     }
 

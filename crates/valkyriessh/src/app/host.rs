@@ -34,6 +34,10 @@ pub const FORM_FIELD_LABELS: &[&str] = &[
     "Force TTY (y/n)",
 ];
 
+/// Index of the password field in [`FORM_FIELD_LABELS`]. Its value still
+/// round-trips through the form, but it is rendered as stars everywhere.
+pub const PASSWORD_FIELD_INDEX: usize = 5;
+
 /// Whether an edit changed anything a running poller reads. Everything else on
 /// the form — tags, notes — is display-only, and restarting the pool for it drops
 /// and re-authenticates every host's live monitoring session.
@@ -743,6 +747,14 @@ impl App {
                             old_host.and_then(|h| h.original_ssh_host.clone())
                         };
 
+                        // A blank password field keeps the stored secret (vault or
+                        // legacy plaintext); typed text replaces it on save.
+                        if form.fields[PASSWORD_FIELD_INDEX].value.trim().is_empty() {
+                            if let Some(secret) = old_host.and_then(|h| h.password.clone()) {
+                                host.password = Some(secret);
+                            }
+                        }
+
                         if let Some(slot) = state.hosts.get_mut(host_idx) {
                             *slot = host.clone();
                         }
@@ -823,6 +835,13 @@ impl App {
                 if idx < state.hosts.len() {
                     let removed = state.hosts.remove(idx);
                     self.view.status_message = Some(format!("Deleted '{}'.", removed.name));
+                    // Best effort: drop the vault entry so a later host of the
+                    // same name starts without a stale secret.
+                    if let Some(vault) = &mut self.vault {
+                        if vault.is_unlocked() {
+                            let _ = vault.remove(&removed.name);
+                        }
+                    }
                 }
             }
             self.save_manual_hosts().await;
@@ -840,7 +859,14 @@ impl App {
     /// Saves the manually-added hosts to `hosts.toml`.
     pub(crate) async fn save_manual_hosts(&mut self) {
         let hosts = self.state.read().await.hosts.clone();
-        if let Err(e) = config::save_hosts(&hosts) {
+        // With an unlocked vault, passwords are persisted there instead of the
+        // TOML (`Host::password` is never serialized); without one they stay
+        // memory-only for this session.
+        let result = match self.vault.as_mut() {
+            Some(vault) if vault.is_unlocked() => config::save_hosts_with_vault(&hosts, vault),
+            _ => config::save_hosts(&hosts),
+        };
+        if let Err(e) = result {
             self.view.status_message = Some(format!("Save failed: {e}"));
         }
     }

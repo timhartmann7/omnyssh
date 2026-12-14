@@ -44,7 +44,7 @@ pub async fn reload_hosts(app: AppHandle, state: State<'_, GuiState>) -> Result<
     }
     // Parsing hosts.toml + ~/.ssh/config is blocking I/O — keep it off the async
     // worker so in-flight commands and the event bridge don't stall.
-    let hosts = tauri::async_runtime::spawn_blocking(valkyriessh_core::config::load_all_hosts)
+    let mut hosts = tauri::async_runtime::spawn_blocking(valkyriessh_core::config::load_all_hosts)
         .await
         .map_err(|e| CommandError {
             message: format!("host load task failed: {e}"),
@@ -52,6 +52,9 @@ pub async fn reload_hosts(app: AppHandle, state: State<'_, GuiState>) -> Result<
         .map_err(|e| CommandError {
             message: e.to_string(),
         })?;
+    // Vault re-hydration (issues #100/#149): while unlocked, a stored secret wins
+    // over any legacy plaintext still on disk. No-op when the vault is absent or locked.
+    state.hydrate_vault_secrets(&mut hosts);
     state.set_hosts(hosts);
     state.restart_pollers();
     state.sync_tunnels();
@@ -86,6 +89,16 @@ pub async fn save_host(
     let imported = state
         .host_by_name(&input.name)
         .filter(|h| h.source == HostSource::SshConfig);
+    // Route an entered secret into the vault BEFORE the hosts write (issue #100):
+    // `hosts.toml` never carries passwords, so a vault-store failure must surface
+    // while the user can still fix it. Only when a vault exists and is unlocked —
+    // otherwise this stays exactly the previous behavior. The secret never enters
+    // any error path or log line.
+    if let (Some(secret), (true, true)) = (input.password.clone(), state.vault_status()) {
+        state
+            .vault_store(&input.name, &secret)
+            .map_err(|message| CommandError { message })?;
+    }
     persist(move |hosts| upsert(hosts, input, imported)).await
 }
 
@@ -94,8 +107,13 @@ pub async fn save_host(
 /// success: the desired end state (absent) already holds.
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_host(name: String) -> Result<(), CommandError> {
-    persist(move |hosts| remove(hosts, &name)).await
+pub async fn delete_host(name: String, state: State<'_, GuiState>) -> Result<(), CommandError> {
+    let vault_name = name.clone();
+    persist(move |hosts| remove(hosts, &name)).await?;
+    // Best-effort secret cleanup (issue #100): the host is gone from `hosts.toml`;
+    // a stale vault entry is harmless and a failing delete must not fail the command.
+    state.vault_remove(&vault_name);
+    Ok(())
 }
 
 /// Upsert `input` into the manual host list by name. A new name appends; an existing

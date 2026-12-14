@@ -12,6 +12,7 @@ use std::path::Path;
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::mpsc;
 
+use valkyriessh_core::config::vault::SecretStore;
 use valkyriessh_core::config::{load_hosts, save_hosts};
 use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::ssh::client::Host;
@@ -62,7 +63,9 @@ impl Drop for KeySetupSlot {
 /// `KeySetupFailed` / `KeySetupFailedUnsafe`).
 async fn run_key_setup(app: AppHandle, host: Host, engine_tx: mpsc::Sender<CoreEvent>) {
     // Frees the slot on any return path, including an unwind (see `KeySetupSlot`).
-    let _slot = KeySetupSlot(app);
+    // Clone: the slot only needs the handle for its drop-time state lookup, and the
+    // original stays alive for the completion write below.
+    let _slot = KeySetupSlot(app.clone());
 
     // Drain the core's per-step channel onto the shared engine channel, tagging each
     // step with the host name (the core's `Sender<KeySetupStep>` carries no host).
@@ -99,7 +102,7 @@ async fn run_key_setup(app: AppHandle, host: Host, engine_tx: mpsc::Sender<CoreE
 
     // Persist BEFORE emitting so the frontend's reload sees it.
     if let Some(write) = key_write(&result) {
-        persist_key(&host.name, &result.key_path, write).await;
+        persist_key(&app, &host.name, &result.key_path, write).await;
     }
     let _ = engine_tx.send(outcome_event(host.name, result)).await;
 }
@@ -152,21 +155,37 @@ fn outcome_event(host_name: String, result: KeySetupResult) -> CoreEvent {
 /// `identity_file`. Only manual hosts live in `hosts.toml`, so an SSH-config name is a
 /// no-op. Best-effort: the outcome event fires regardless, and this is awaited so a
 /// following `reload_hosts` observes the write (no read/write race).
-async fn persist_key(host_name: &str, key_path: &Path, write: KeyWrite) {
+async fn persist_key(app: &AppHandle, host_name: &str, key_path: &Path, write: KeyWrite) {
     let name = host_name.to_string();
     let key_path = key_path.to_string_lossy().to_string();
+    // Vault handle (issue #100): when the run turns password auth off, the stored
+    // secret is dropped best-effort alongside the in-memory `password = None`.
+    let vault = app.state::<GuiState>().vault_handle();
     let _ = tauri::async_runtime::spawn_blocking(move || -> Option<()> {
         let mut hosts = load_hosts().ok()?;
         let host = hosts.iter_mut().find(|h| h.name == name)?;
         host.identity_file = Some(key_path);
+        let mut password_dropped = false;
         if let KeyWrite::Setup { password_disabled } = write {
             host.key_setup_date = Some(chrono::Utc::now().to_rfc3339());
             host.password_auth_disabled = Some(password_disabled);
             if password_disabled {
                 host.password = None;
+                password_dropped = true;
             }
         }
-        save_hosts(&hosts).ok()
+        save_hosts(&hosts).ok()?;
+        if password_dropped {
+            // Key auth supersedes the password: best-effort vault cleanup too. The
+            // outcome event fires regardless, so failures here are swallowed and no
+            // secret appears in any error path or log line.
+            if let Ok(mut slot) = vault.lock() {
+                if let Some(vault) = slot.as_mut() {
+                    let _ = vault.remove(&name);
+                }
+            }
+        }
+        Some(())
     })
     .await;
 }

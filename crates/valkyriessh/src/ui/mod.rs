@@ -131,6 +131,11 @@ fn draw(frame: &mut Frame, state: &AppState, view: &ViewState) {
         popup::render_update(frame, update_popup, &view.theme);
     }
 
+    // The credential-vault popup is modal too; it only appears at startup.
+    if let Some(prompt) = view.vault_prompt.as_ref() {
+        popup::render_vault_prompt(frame, prompt, &view.theme);
+    }
+
     // Kept off the terminal screen, whose keys belong to the remote shell.
     if !matches!(state.screen, Screen::Terminal) {
         if let Some(prompt) = view.host_key_prompts.first() {

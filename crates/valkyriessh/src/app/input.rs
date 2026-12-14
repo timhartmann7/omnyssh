@@ -6,6 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::*;
 use crate::term_input;
 use crate::ui;
+use valkyriessh_core::config::vault::FileVault;
 
 impl App {
     pub(crate) async fn handle_key(&mut self, key: KeyEvent) -> anyhow::Result<Option<AppAction>> {
@@ -22,6 +23,13 @@ impl App {
         }
 
         let screen = self.state.read().await.screen.clone();
+
+        // The credential-vault popup is modal at startup: it captures every key
+        // until answered or dismissed, above the host-key and secret prompts.
+        if self.view.vault_prompt.is_some() && !matches!(screen, Screen::Terminal) {
+            self.handle_vault_key(key).await;
+            return Ok(None);
+        }
 
         // Unknown SSH host-key confirmation sits above passphrase/password prompts
         // so credentials are never entered before the server identity is verified.
@@ -235,6 +243,103 @@ impl App {
         }
 
         Ok(None)
+    }
+
+    /// Handles keys while the credential-vault popup is open. Unlock/create run
+    /// inline — the KDF step is short enough for the main loop. Cancelling (or a
+    /// wrong master) ends vault use for the session without further nagging.
+    async fn handle_vault_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if matches!(key.code, KeyCode::Esc) || (key.code == KeyCode::Char('c') && ctrl) {
+            self.view.vault_prompt = None;
+            self.vault_declined = true;
+            self.view.status_message = Some(String::from(
+                "Vault not used — passwords stay in memory only this session.",
+            ));
+            return;
+        }
+        match key.code {
+            KeyCode::Backspace => {
+                if let Some(p) = self.view.vault_prompt.as_mut() {
+                    p.field.backspace();
+                }
+            }
+            KeyCode::Char(c) if !ctrl => {
+                if let Some(p) = self.view.vault_prompt.as_mut() {
+                    p.field.insert_char(c);
+                }
+            }
+            KeyCode::Enter => {}
+            _ => return,
+        }
+        if key.code != KeyCode::Enter {
+            return;
+        }
+        let entered = match &self.view.vault_prompt {
+            Some(p) => p.field.value.clone(),
+            None => return,
+        };
+        if entered.is_empty() {
+            return;
+        }
+        let prompt = self.view.vault_prompt.take().expect("prompt checked above");
+        match prompt.phase {
+            VaultPromptPhase::Unlock => {
+                match FileVault::load(prompt.path.as_path()).and_then(|mut v| {
+                    v.unlock(&entered)?;
+                    Ok(v)
+                }) {
+                    Ok(vault) => {
+                        self.vault = Some(vault);
+                        self.hydrate_vault_secrets().await;
+                        self.view.status_message =
+                            Some(String::from("✓ Credential vault unlocked."));
+                    }
+                    Err(_) => {
+                        // Wrong master and corruption are indistinguishable by design.
+                        self.vault_declined = true;
+                        self.view.status_message = Some(String::from(
+                            "Vault could not be unlocked — credentials stay in memory only this session.",
+                        ));
+                    }
+                }
+            }
+            VaultPromptPhase::CreateEnter => {
+                self.view.vault_prompt = Some(VaultPrompt {
+                    phase: VaultPromptPhase::CreateConfirm,
+                    path: prompt.path,
+                    field: FormField::default(),
+                    first: entered,
+                });
+            }
+            VaultPromptPhase::CreateConfirm => {
+                if entered != prompt.first {
+                    self.view.vault_prompt = Some(VaultPrompt {
+                        phase: VaultPromptPhase::CreateEnter,
+                        path: prompt.path,
+                        field: FormField::default(),
+                        first: String::new(),
+                    });
+                    self.view.status_message = Some(String::from(
+                        "Passwords did not match — choose the master password again.",
+                    ));
+                    return;
+                }
+                match FileVault::load(prompt.path.as_path()).and_then(|mut v| {
+                    v.initialize(&entered)?;
+                    Ok(v)
+                }) {
+                    Ok(vault) => {
+                        self.vault = Some(vault);
+                        self.view.status_message =
+                            Some(String::from("✓ Credential vault created."));
+                    }
+                    Err(e) => {
+                        self.view.status_message = Some(format!("Vault creation failed: {e}"));
+                    }
+                }
+            }
+        }
     }
 
     fn handle_passphrase_key(&mut self, key: KeyEvent) -> Option<AppAction> {

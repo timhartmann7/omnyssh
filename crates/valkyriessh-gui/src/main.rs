@@ -43,6 +43,7 @@ use commands::update::{
     check_update, install_update, load_general_config, load_update_config, save_general_config,
     save_update_config,
 };
+use commands::vault::{vault_create, vault_decline, vault_lock, vault_state, vault_unlock};
 
 use state::GuiState;
 use tauri::webview::PageLoadEvent;
@@ -176,6 +177,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             systemd_unit_action,
             fetch_systemd_journal,
             sftp_plan_sync,
+            vault_state,
+            vault_unlock,
+            vault_create,
+            vault_lock,
+            vault_decline,
         ])
         .events(collect_events![
             events::HostsLoaded,

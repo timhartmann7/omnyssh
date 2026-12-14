@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Stdout;
+use std::path::PathBuf;
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use crate::ui::theme::Theme;
 use valkyriessh_core::config;
 use valkyriessh_core::config::app_config::AppConfig;
 use valkyriessh_core::config::snippets::Snippet;
+use valkyriessh_core::config::vault::{FileVault, SecretStore};
 use valkyriessh_core::event::{CoreEvent, Metrics, ServiceKind, TransferId};
 use valkyriessh_core::ssh::client::{ConnectionStatus, Host};
 use valkyriessh_core::ssh::pool::PollManager;
@@ -184,6 +186,8 @@ pub struct ViewState {
     pub tick_count: u64,
     /// Startup update-notification popup, shown when a newer release exists.
     pub update_popup: Option<UpdatePopup>,
+    /// Credential-vault master-password popup, shown once at startup.
+    pub vault_prompt: Option<VaultPrompt>,
     /// Encrypted keys waiting for a passphrase, one per key; the first is shown.
     pub passphrase_prompts: Vec<PassphrasePrompt>,
     /// Logins waiting for a password, oldest first; the first is shown.
@@ -210,6 +214,7 @@ impl ViewState {
             keybindings: ParsedKeybindings::default(),
             tick_count: 0,
             update_popup: None,
+            vault_prompt: None,
             passphrase_prompts: Vec::new(),
             password_prompts: Vec::new(),
             host_key_prompts: Vec::new(),
@@ -253,6 +258,28 @@ pub struct HostKeyPrompt {
     pub port: u16,
     pub algorithm: String,
     pub fingerprint: String,
+}
+
+/// Which stage of the credential-vault popup is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultPromptPhase {
+    /// An existing vault asks for its master password to unlock it.
+    Unlock,
+    /// No vault yet: choose a master password.
+    CreateEnter,
+    /// Creation flow: repeat the master password to confirm it.
+    CreateConfirm,
+}
+
+/// Masked popup asking for the credential-vault master password. The secret is
+/// never displayed or logged — only as stars, like the other secret prompts.
+pub struct VaultPrompt {
+    pub phase: VaultPromptPhase,
+    /// The vault file this prompt acts on.
+    pub path: PathBuf,
+    pub field: FormField,
+    /// First typed master password, held while [`VaultPromptPhase::CreateConfirm`].
+    pub first: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +335,10 @@ pub struct App {
     pub(crate) terminal_input_paused: Arc<AtomicBool>,
     /// Application config — retained so update preferences can be persisted.
     config: AppConfig,
+    /// The credential vault, present once created or unlocked this session.
+    pub vault: Option<FileVault>,
+    /// Set once the vault prompt was declined or failed; stops re-asking.
+    pub vault_declined: bool,
 }
 
 impl App {
@@ -341,6 +372,8 @@ impl App {
             tunnel_manager: Some(tunnel_manager),
             hosts_loaded: false,
             pending_event: None,
+            vault: None,
+            vault_declined: false,
             terminal_input_pause_requested: Arc::new(AtomicBool::new(false)),
             terminal_input_paused: Arc::new(AtomicBool::new(false)),
             config,
@@ -388,6 +421,32 @@ impl App {
                     }
                 }
             });
+        }
+
+        // Credential vault: unlock an existing one, or offer to create it once.
+        // Declining (or failing) ends vault use for the session without nagging.
+        match FileVault::default_location() {
+            Some(path) => match FileVault::load(path.as_path()) {
+                Ok(vault) if vault.is_initialized() => {
+                    self.view.vault_prompt = Some(VaultPrompt {
+                        phase: VaultPromptPhase::Unlock,
+                        path,
+                        field: FormField::default(),
+                        first: String::new(),
+                    });
+                }
+                Ok(_) => {
+                    self.view.vault_prompt = Some(VaultPrompt {
+                        phase: VaultPromptPhase::CreateEnter,
+                        path,
+                        field: FormField::default(),
+                        first: String::new(),
+                    });
+                }
+                Err(e) => tracing::warn!("Credential vault unreadable: {e}"),
+            },
+            // No config dir means no vault location: memory-only.
+            None => self.vault_declined = true,
         }
 
         // Load hosts in a background task.
@@ -698,6 +757,22 @@ impl App {
         Ok(())
     }
 
+    /// Re-applies vault secrets onto the current host list. No-op without an
+    /// unlocked vault; called after unlock and when hosts arrive.
+    pub(crate) async fn hydrate_vault_secrets(&mut self) {
+        let mut state = self.state.write().await;
+        if let Some(vault) = &self.vault {
+            if !vault.is_unlocked() {
+                return;
+            }
+            for host in &mut state.hosts {
+                if let Ok(Some(secret)) = vault.lookup(&host.name) {
+                    host.password = Some(secret);
+                }
+            }
+        }
+    }
+
     /// Applies a domain event produced by the SSH engine or a background
     /// task. Split out of `main_loop` so the input/domain event split stays
     /// mechanical.
@@ -712,6 +787,16 @@ impl App {
                 {
                     let mut state = self.state.write().await;
                     state.hosts = hosts;
+                    // Re-apply vault secrets to the freshly loaded hosts.
+                    if let Some(vault) = &self.vault {
+                        if vault.is_unlocked() {
+                            for host in &mut state.hosts {
+                                if let Ok(Some(secret)) = vault.lookup(&host.name) {
+                                    host.password = Some(secret);
+                                }
+                            }
+                        }
+                    }
                 }
                 // Rebuild filter with the new host list.
                 {
@@ -887,6 +972,12 @@ impl App {
                         host.password_auth_disabled = Some(true);
                         // Clear password since key auth is now configured.
                         host.password = None;
+                    }
+                    // Best effort: the stored secret is obsolete once key auth works.
+                    if let Some(vault) = &mut self.vault {
+                        if vault.is_unlocked() {
+                            let _ = vault.remove(&host_name);
+                        }
                     }
                     // Persist updated hosts to disk.
                     if let Err(e) = config::save_hosts(&state.hosts) {

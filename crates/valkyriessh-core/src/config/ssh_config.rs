@@ -2,7 +2,7 @@
 //!
 //! Supported directives: `Host`, `HostName`, `User`, `Port`,
 //! `IdentityFile`, `IdentitiesOnly`, `ProxyJump`, `LocalForward`, `ForwardAgent`,
-//! `Include`.
+//! `RemoteCommand`, `RequestTTY`, `Include`.
 //! Wildcard `Host` and `Match` blocks are skipped, except that a `ForwardAgent no`
 //! there, or in the global section, keeps the agent from every host after it.
 //!
@@ -89,6 +89,9 @@ fn parse_content(
     let mut agent_seen = false;
     // So is IdentitiesOnly.
     let mut identities_seen = false;
+    // So are RequestTTY and RemoteCommand (issue #163).
+    let mut tty_seen = false;
+    let mut command_seen = false;
 
     for raw_line in content.lines() {
         let line = strip_comment(raw_line).trim().to_string();
@@ -109,6 +112,8 @@ fn parse_content(
                 hosts.append(&mut deferred);
                 agent_seen = false;
                 identities_seen = false;
+                tty_seen = false;
+                command_seen = false;
                 in_wildcard = value.contains('*') || value.contains('?');
                 if !in_wildcard {
                     let h = Host {
@@ -158,6 +163,31 @@ fn parse_content(
             "proxyjump" if !in_wildcard => {
                 if let Some(ref mut h) = current {
                     h.proxy_jump = Some(value.to_string());
+                }
+            }
+            // The command a terminal runs instead of the shell. The value is kept
+            // verbatim — inner spaces are part of it — and `none` clears it; like
+            // every other directive here, the first one in the block wins.
+            "remotecommand" if !in_wildcard => {
+                if let Some(ref mut h) = current {
+                    if !command_seen {
+                        command_seen = true;
+                        h.remote_command = (value != "none").then(|| value.to_string());
+                    }
+                }
+            }
+            // Whether the session gets a PTY (`ssh -t` semantics). `force` is the
+            // spelling that keeps the TTY even without a command; first-wins.
+            "requesttty" if !in_wildcard => {
+                if let Some(ref mut h) = current {
+                    if !tty_seen {
+                        tty_seen = true;
+                        match value.to_ascii_lowercase().as_str() {
+                            "yes" | "force" => h.force_tty = true,
+                            "no" => {}
+                            _ => tracing::warn!(host = %h.name, value, "RequestTTY skipped"),
+                        }
+                    }
                 }
             }
             "localforward" if !in_wildcard => {
@@ -738,5 +768,99 @@ Host *
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].hostname, "10.0.0.1");
         assert_eq!(hosts[0].user, "admin");
+    }
+
+    #[test]
+    fn test_request_tty() {
+        let cfg = "\
+Host kiosk
+    RequestTTY yes
+Host forced
+    RequestTty force
+Host plain
+    RequestTTY no
+Host silent
+    HostName 10.0.0.1
+";
+        let hosts = parse_ssh_config(cfg);
+        let forced: Vec<bool> = hosts.iter().map(|h| h.force_tty).collect();
+        assert_eq!(forced, [true, true, false, false]);
+    }
+
+    #[test]
+    fn test_request_tty_first_value_wins() {
+        let cfg = "\
+Host a
+    RequestTTY yes
+    RequestTTY no
+Host b
+    RequestTTY no
+    RequestTTY yes
+";
+        let hosts = parse_ssh_config(cfg);
+        assert!(hosts[0].force_tty, "a later 'no' overrode an earlier 'yes'");
+        assert!(!hosts[1].force_tty, "the next block starts afresh");
+    }
+
+    #[test]
+    fn test_request_tty_unknown_value_left_off() {
+        let cfg = "Host a\n    RequestTTY perhaps\n";
+        let hosts = parse_ssh_config(cfg);
+        assert!(!hosts[0].force_tty);
+    }
+
+    #[test]
+    fn test_remote_command_kept_verbatim() {
+        // Inner spaces belong to the command; only the surrounding whitespace the
+        // line splitter trims is dropped.
+        let cfg = "\
+Host kiosk
+    RemoteCommand /bin/sh -l
+    HostName 10.0.0.1
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].remote_command.as_deref(), Some("/bin/sh -l"));
+    }
+
+    #[test]
+    fn test_remote_command_none_clears() {
+        let cfg = "Host a\n    RemoteCommand none\n";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].remote_command, None);
+    }
+
+    #[test]
+    fn test_remote_command_first_value_wins() {
+        // ssh(1) takes the first value: a later command must not replace `none`,
+        // and each block starts afresh.
+        let cfg = "\
+Host a
+    RemoteCommand none
+    RemoteCommand top
+Host b
+    RemoteCommand htop
+    RemoteCommand top
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(
+            hosts[0].remote_command, None,
+            "a later command overrode 'none'"
+        );
+        assert_eq!(hosts[1].remote_command.as_deref(), Some("htop"));
+    }
+
+    #[test]
+    fn test_remote_command_and_tty_skipped_in_wildcard_block() {
+        let cfg = "\
+Host *
+    RemoteCommand top
+    RequestTTY yes
+
+Host web
+    HostName 10.0.0.1
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].remote_command, None);
+        assert!(!hosts[0].force_tty);
     }
 }

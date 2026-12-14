@@ -893,7 +893,7 @@ export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; 
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;
  * the key path itself never crosses the boundary.
  */
-export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaultTmuxSession?: string | null }
+export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; remoteCommand?: string | null; forceTty?: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaultTmuxSession?: string | null }
 /**
  * Host environment tier for production safeguards (issue 16).
  */
@@ -906,7 +906,7 @@ export type HostEnvironmentDto = "standard" | "development" | "staging" | "produ
  * travel back out: the outbound `HostDto` omits both (§3.4). Inbound only, so it
  * derives `Deserialize` (not `Serialize`).
  */
-export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null }
+export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; remoteCommand?: string | null; forceTty?: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null }
 /**
  * An unknown SSH host key was presented during handshake and requires explicit
  * user trust confirmation before authentication proceeds.

@@ -30,6 +30,8 @@ pub const FORM_FIELD_LABELS: &[&str] = &[
     // Kept so a hosts.toml shared with another machine round-trips it.
     #[cfg(not(unix))]
     "Forward SSH agent (y/n, not on Windows yet)",
+    "Remote command (optional)",
+    "Force TTY (y/n)",
 ];
 
 /// Whether an edit changed anything a running poller reads. Everything else on
@@ -199,6 +201,8 @@ impl HostForm {
         form.fields[9] = FormField::with_value(forwards_value(host));
         form.fields[10] = FormField::with_value(yes_no_value(host.tunnel_autostart));
         form.fields[11] = FormField::with_value(yes_no_value(host.forward_agent));
+        form.fields[12] = FormField::with_value(host.remote_command.as_deref().unwrap_or(""));
+        form.fields[13] = FormField::with_value(yes_no_value(host.force_tty));
         form
     }
 
@@ -275,6 +279,15 @@ impl HostForm {
         let local_forwards = parse_forwards(&self.fields[9].value)?;
         let tunnel_autostart = parse_yes_no("Start tunnel on launch", &self.fields[10].value)?;
         let forward_agent = parse_yes_no("Forward SSH agent", &self.fields[11].value)?;
+        let remote_command = {
+            let v = self.fields[12].value.trim();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            }
+        };
+        let force_tty = parse_yes_no("Force TTY", &self.fields[13].value)?;
 
         Ok(Host {
             name,
@@ -297,6 +310,8 @@ impl HostForm {
             local_forwards,
             tunnel_autostart,
             forward_agent,
+            remote_command,
+            force_tty,
             key_setup_date: None,
             password_auth_disabled: None,
         })

@@ -133,6 +133,8 @@ describe('formFromHost', () => {
       localForwards: [],
       tunnelAutostart: false,
       forwardAgent: false,
+      remoteCommand: undefined,
+      forceTty: false,
       environment: 'standard',
       readOnly: false,
       defaultTmuxSession: undefined,

@@ -311,6 +311,19 @@
         </p>
       </div>
 
+      <label class={label}>
+        <span>Remote command</span>
+        <input
+          bind:value={fields.remoteCommand}
+          class={field}
+          placeholder="Optional, e.g. /usr/bin/htop"
+          aria-describedby="host-remote-command-hint"
+        />
+      </label>
+      <p id="host-remote-command-hint" class="text-xs text-faint">
+        Open terminals by running this command directly instead of a login shell, like <span class="font-mono">ssh host 'command'</span>.
+      </p>
+
       <div class="flex items-center justify-between gap-4 border-t border-default pt-3.5">
         <div class="min-w-0">
           <p class="text-sm text-fg">Forward SSH agent</p>
@@ -337,6 +350,31 @@
         >
           <span
             class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {fields.forwardAgent
+              ? 'left-[1.375rem]'
+              : 'left-0.5'}"
+          ></span>
+        </button>
+      </div>
+
+      <div class="flex items-center justify-between gap-4 border-t border-default pt-3.5">
+        <div class="min-w-0">
+          <p class="text-sm text-fg">Force TTY</p>
+          <p class="text-xs text-faint">
+            Allocates a pseudo-terminal even when running a remote command, so full-screen programs behave as they do in an interactive shell.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={fields.forceTty}
+          aria-label="Force TTY"
+          onclick={() => (fields.forceTty = !fields.forceTty)}
+          class="relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 {fields.forceTty
+            ? 'bg-accent'
+            : 'bg-surface-inset'}"
+        >
+          <span
+            class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {fields.forceTty
               ? 'left-[1.375rem]'
               : 'left-0.5'}"
           ></span>

@@ -203,6 +203,8 @@ mod tests {
             local_forwards: vec![],
             tunnel_autostart: false,
             forward_agent: false,
+            remote_command: None,
+            force_tty: false,
             environment: None,
             read_only: None,
             default_tmux_session: None,

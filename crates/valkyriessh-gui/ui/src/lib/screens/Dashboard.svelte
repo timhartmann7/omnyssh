@@ -788,10 +788,7 @@
         </div>
 
         <div class="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <div
-            class="flex min-w-0 flex-wrap items-center gap-1.5"
-            title="{card.host.user}@{displayHostname(card.host.hostname, $streamerMode)}:{card.host.port}"
-          >
+          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
             <span class="truncate font-mono text-xs text-faint">
               {displayHostname(card.host.hostname, $streamerMode)}
             </span>

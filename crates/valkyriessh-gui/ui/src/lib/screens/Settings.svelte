@@ -306,16 +306,16 @@ async function saveGeneral() {
           () => clipboardPrefs.update({ copyOnSelect: !$clipboardPrefs.copyOnSelect })
         )}
 
-        <div class="flex items-center justify-between gap-4 border-t border-default pt-4">
+        <div class="flex flex-col gap-2.5 border-t border-default pt-4">
           <div class="min-w-0">
             <p class="text-sm">Right-click</p>
             <p class="text-xs text-muted">{RIGHT_CLICK_HINTS[$clipboardPrefs.rightClick]}</p>
           </div>
-          <div class="flex flex-wrap justify-end gap-1 rounded-xl bg-surface-inset p-1">
+          <div class="inline-flex w-fit flex-nowrap items-center gap-1 rounded-xl bg-surface-inset p-1">
             {#each Object.keys(RIGHT_CLICK_LABELS) as RightClick[] as option (option)}
               <button
                 type="button"
-                class="{seg} {segState($clipboardPrefs.rightClick === option)}"
+                class="{seg} whitespace-nowrap {segState($clipboardPrefs.rightClick === option)}"
                 aria-pressed={$clipboardPrefs.rightClick === option}
                 onclick={() => clipboardPrefs.update({ rightClick: option })}
               >
@@ -495,37 +495,28 @@ async function saveGeneral() {
               <span class="text-sm text-muted">MB</span>
             </div>
 
-            <div class="mt-4 border-t border-default pt-4 space-y-4">
-              <label class="flex items-center justify-between gap-4">
-                <div>
-                  <p class="text-sm">Prompt before downloading large remote files</p>
-                  <p class="text-xs text-muted">
-                    Confirm before a large remote file is downloaded for external editing.
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  bind:checked={promptLargeFiles}
-                  onchange={saveGeneral}
-                  class="h-4 w-4"
-                />
-              </label>
+            <div class="mt-4 space-y-4 border-t border-default pt-4">
+              {@render traySwitch(
+                'Prompt before downloading large remote files',
+                'Confirm before a large remote file is downloaded for external editing.',
+                promptLargeFiles,
+                true,
+                () => {
+                  promptLargeFiles = !promptLargeFiles;
+                  void saveGeneral();
+                }
+              )}
 
-              <label class="flex items-center justify-between gap-4">
-                <div>
-                  <p class="text-sm">Auto-upload after external edit</p>
-                  <p class="text-xs text-muted">
-                    Skip the confirmation dialog and upload/save automatically.
-                  </p>
-                </div>
-
-                <input
-                  type="checkbox"
-                  bind:checked={autoUploadExternal}
-                  onchange={saveGeneral}
-                  class="h-4 w-4"
-                />
-              </label>
+              {@render traySwitch(
+                'Auto-upload after external edit',
+                'Skip the confirmation dialog and upload/save automatically.',
+                autoUploadExternal,
+                true,
+                () => {
+                  autoUploadExternal = !autoUploadExternal;
+                  void saveGeneral();
+                }
+              )}
             </div>
           </div>
         </div>

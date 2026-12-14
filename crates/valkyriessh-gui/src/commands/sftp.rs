@@ -587,7 +587,7 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
         let mut args: Vec<String> = parts.collect();
 
         // Make common GUI editors block automatically.
-        match program {
+        match program.as_str() {
             "zed" => {
                 if !args.iter().any(|a| a == "--wait") {
                     args.push("--wait".into());
@@ -611,7 +611,7 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
 
         let terminal_editors = ["nano", "vim", "nvim", "hx", "helix", "kak", "fresh"];
 
-        let is_terminal = terminal_editors.contains(&program);
+        let is_terminal = terminal_editors.contains(&program.as_str());
 
         let status = if is_terminal {
             #[cfg(target_os = "linux")]

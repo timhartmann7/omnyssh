@@ -249,13 +249,31 @@ fn persist_config<F: FnOnce(&mut AppConfig)>(mutator: F) -> anyhow::Result<()> {
         None => anyhow::bail!("Cannot determine config path for this platform"),
     };
 
+    persist_config_at(&config_path, mutator)
+}
+
+/// Runs the read-modify-write transaction on `config_path` under the config
+/// transaction lock (issue #38): first the in-process mutex, then a
+/// cross-process exclusive lock on the sibling `<config>.lock` file (unix
+/// `flock`; no-op on Windows, where unique temp names plus the atomic rename
+/// still prevent corruption but concurrent processes keep last-writer-wins).
+/// The whole disk-read → mutate → write cycle is serialized, so two
+/// transactions touching different sections cannot interleave a stale read
+/// with a write and drop each other's changes.
+pub(crate) fn persist_config_at<F: FnOnce(&mut AppConfig)>(
+    config_path: &std::path::Path,
+    mutator: F,
+) -> anyhow::Result<()> {
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create config directory: {}", parent.display()))?;
     }
 
+    let _tx_lock = super::config_transaction_lock();
+    let _file_lock = super::ConfigFileLock::acquire(config_path)?;
+
     let mut config = if config_path.exists() {
-        let content = std::fs::read_to_string(&config_path)
+        let content = std::fs::read_to_string(config_path)
             .with_context(|| format!("Failed to read config: {}", config_path.display()))?;
         toml::from_str::<AppConfig>(&content)
             .with_context(|| format!("Failed to parse config: {}", config_path.display()))?
@@ -266,7 +284,7 @@ fn persist_config<F: FnOnce(&mut AppConfig)>(mutator: F) -> anyhow::Result<()> {
     mutator(&mut config);
 
     let content = toml::to_string_pretty(&config).context("Failed to serialize config")?;
-    super::write_private_file(&config_path, content.as_bytes())
+    super::write_private_file(config_path, content.as_bytes())
 }
 
 /// Saves the theme selection to the config file's `[ui]` section.
@@ -326,5 +344,60 @@ mod tests {
         let parsed: AppConfig = toml::from_str(&serialized).unwrap();
         assert!(!parsed.update.check_on_startup);
         assert_eq!(parsed.update.skip_version, "1.2.3");
+    }
+
+    /// The transaction reads fresh from disk inside the lock: a section nobody
+    /// touched survives, and the mutator's change lands (issue #38 baseline).
+    #[test]
+    fn persist_config_at_preserves_untouched_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"gruvbox\"\n").unwrap();
+
+        persist_config_at(&path, |c| c.update.check_on_startup = false).unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let cfg: AppConfig = toml::from_str(&content).unwrap();
+        assert_eq!(cfg.ui.theme, "gruvbox");
+        assert!(!cfg.update.check_on_startup);
+    }
+
+    /// Issue #38: two threads transact concurrently on *different* sections of
+    /// the same file. The in-process mutex plus the flock guard make this
+    /// deterministic — without serialization, a stale read could drop one
+    /// side's change (last-writer-wins over the whole file).
+    #[test]
+    fn concurrent_transactions_on_different_sections_both_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        for _ in 0..20 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+            let b1 = std::sync::Arc::clone(&barrier);
+            let p1 = path.clone();
+            let h1 = std::thread::spawn(move || {
+                b1.wait();
+                persist_config_at(&p1, |c| c.general.refresh_interval = 99)
+            });
+
+            let b2 = std::sync::Arc::clone(&barrier);
+            let p2 = path.clone();
+            let h2 = std::thread::spawn(move || {
+                b2.wait();
+                persist_config_at(&p2, |c| c.ui.theme = "nord".to_string())
+            });
+
+            h1.join()
+                .unwrap()
+                .expect("general-section transaction failed");
+            h2.join().unwrap().expect("ui-section transaction failed");
+        }
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let cfg: AppConfig = toml::from_str(&content)
+            .unwrap_or_else(|e| panic!("final config must parse as TOML: {e}\n{content}"));
+        assert_eq!(cfg.general.refresh_interval, 99);
+        assert_eq!(cfg.ui.theme, "nord");
     }
 }

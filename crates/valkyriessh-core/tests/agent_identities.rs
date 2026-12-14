@@ -9,8 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::keys::HashAlg;
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session};
 use russh::Channel;
 use tokio::net::TcpListener;
@@ -155,7 +155,7 @@ impl Server {
         let matches = |other: &PublicKey| {
             key.fingerprint(HashAlg::Sha256) == other.fingerprint(HashAlg::Sha256)
         };
-        if self.accepted.as_ref().is_some_and(|accepted| matches(accepted)) {
+        if self.accepted.as_ref().is_some_and(matches) {
             Auth::Accept
         } else {
             Auth::reject()
@@ -212,9 +212,7 @@ fn names(offers: &Mutex<Vec<PublicKey>>) -> Vec<&'static str> {
             // includes the comment.
             let fp = key.fingerprint(HashAlg::Sha256).to_string();
             KEYS.into_iter()
-                .find(|name| {
-                    public(name).fingerprint(HashAlg::Sha256).to_string() == fp
-                })
+                .find(|name| public(name).fingerprint(HashAlg::Sha256).to_string() == fp)
                 .unwrap_or("?")
         })
         .collect()

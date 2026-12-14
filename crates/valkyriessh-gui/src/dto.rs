@@ -14,7 +14,7 @@ use valkyriessh_core::ssh::client::{
 };
 use valkyriessh_core::ssh::key_setup::KeySetupStep;
 use valkyriessh_core::ssh::sftp::FileEntry;
-use valkyriessh_core::ssh::transfer_queue::{QueueItem, TransferDirection, TransferState};
+use valkyriessh_core::ssh::transfer_queue::{QueueItem, TransferDirection};
 use valkyriessh_core::ssh::tunnel::{LocalForward, TunnelStatus};
 use valkyriessh_core::update::UpdateInfo;
 

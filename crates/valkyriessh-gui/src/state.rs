@@ -456,14 +456,62 @@ impl GuiState {
 
     /// Enqueue a command to a live SFTP session. Unknown/closed ids are a no-op
     /// (fire-and-forget, mirroring the core's own model, §3.4).
-    pub fn send_sftp(&self, session_id: SessionId, cmd: SftpCommand) {
-        if let Some(manager) = self
-            .sftp
+    pub fn send_sftp(&self, session_id: SessionId, cmd: SftpCommand) -> bool {
+        self.sftp
             .lock()
             .expect("sftp lock poisoned")
             .get(&session_id)
-        {
-            manager.send(cmd);
+            .is_some_and(|manager| manager.send(cmd))
+    }
+
+    /// Dispatch the active queue item. A closed session or full command channel is
+    /// reported to the queue instead of leaving an item stuck as Active; bounded
+    /// retries then advance the session to its next item.
+    pub fn dispatch_queue_item(&self, mut item: QueueItem, mut transfer_id: TransferId) {
+        loop {
+            let is_directory = item.label.starts_with("upload dir ")
+                || item.label.starts_with("download dir ");
+            let command = match (item.direction, is_directory) {
+                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Upload, true) => {
+                    SftpCommand::UploadDir {
+                        local: item.source.clone(),
+                        remote: item.target.clone(),
+                        transfer_id,
+                    }
+                }
+                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Upload, false) => {
+                    SftpCommand::Upload {
+                        local: item.source.clone(),
+                        remote: item.target.clone(),
+                        transfer_id,
+                    }
+                }
+                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Download, true) => {
+                    SftpCommand::DownloadDir {
+                        remote: item.source.clone(),
+                        local: item.target.clone(),
+                        transfer_id,
+                    }
+                }
+                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Download, false) => {
+                    SftpCommand::Download {
+                        remote: item.source.clone(),
+                        local: item.target.clone(),
+                        transfer_id,
+                    }
+                }
+            };
+            if self.send_sftp(item.session_id, command) {
+                return;
+            }
+            let Some((next_item, next_transfer_id)) = self.report_queue_item(
+                item.id,
+                Err("SFTP session is closed or its command queue is full".into()),
+            ) else {
+                return;
+            };
+            item = next_item;
+            transfer_id = next_transfer_id;
         }
     }
 

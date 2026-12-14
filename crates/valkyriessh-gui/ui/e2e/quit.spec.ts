@@ -91,7 +91,7 @@ const fire = (page: Page, event: string, payload: unknown = null) =>
 const closeWindow = (page: Page) => fire(page, 'tauri://close-requested');
 
 async function openTerminal(page: Page): Promise<void> {
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await expect(page.locator('.xterm-rows')).toContainText('ready>');
 }
 

@@ -99,7 +99,8 @@ test('adds a host and it appears as a card', async ({ page }) => {
 
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('db-1', { exact: true })).toBeVisible();
-  await expect(page.getByText('postgres@db-1.example.com:22')).toBeVisible();
+  // The address rides the card header's title attribute (name · hostname are the text).
+  await expect(page.getByTitle('postgres@db-1.example.com:22')).toBeVisible();
 });
 
 test('edits a manual host in place', async ({ page }) => {
@@ -117,7 +118,7 @@ test('edits a manual host in place', async ({ page }) => {
   await editor.getByRole('button', { name: 'Save' }).click();
 
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('deploy@web-1b.example.com:22')).toBeVisible();
+  await expect(page.getByTitle('deploy@web-1b.example.com:22')).toBeVisible();
 });
 
 test.describe('on Linux', () => {
@@ -184,7 +185,7 @@ test('an SSH-config host is adopted by editing it', async ({ page }) => {
 
   // Saved as a manual copy: the import badge is gone and delete is now offered.
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('root@adopted.example.com:22')).toBeVisible();
+  await expect(page.getByTitle('root@adopted.example.com:22')).toBeVisible();
   await expect(page.getByText('ssh config')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Delete imported' })).toHaveCount(1);
 });
@@ -475,7 +476,9 @@ test('same-named hosts keep their places while a drag starts', async ({ page }) 
     { ...twin, name: 'dup', hostname: 'dup-b.example.com' }
   ]);
   const addresses = () =>
-    page.getByText(/^root@.*:22$/).evaluateAll((els) => els.map((el) => el.textContent?.trim()));
+    page
+      .getByTitle(/^root@.*:22$/)
+      .evaluateAll((els) => els.map((el) => el.getAttribute('title')?.trim() ?? ''));
   const before = ['root@dup-a.example.com:22', 'root@x.example.com:22', 'root@dup-b.example.com:22'];
   await expect.poll(addresses).toEqual(before);
 
@@ -503,8 +506,10 @@ test('moving one of two same-named hosts moves just that card', async ({ page })
   ]);
   const addresses = () =>
     page
-      .getByText(/^root@.*:22$/)
-      .evaluateAll((els) => els.map((el) => el.textContent?.trim().replace(/^root@|\.example\.com:22$/g, '')));
+      .getByTitle(/^root@.*:22$/)
+      .evaluateAll(
+        (els) => els.map((el) => el.getAttribute('title')?.trim().replace(/^root@|\.example\.com:22$/g, '') ?? '')
+      );
   const card = (hostname: string) => page.locator('[data-card]', { hasText: hostname });
 
   // Drag dup-b onto the left half of dup-a.

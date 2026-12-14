@@ -7284,7 +7284,6 @@ dependencies = [
  "toml 0.8.2",
  "tracing",
  "vt100-omnyssh",
- "walkdir",
  "windows-sys 0.61.2",
 ]
 

@@ -164,7 +164,7 @@ test('a terminal on a locked key closes with the reason and asks for the passphr
 }) => {
   await boot(page, { lockedAtLaunch: false });
 
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   const tab = page.getByRole('button', { name: 'web-1 · terminal', exact: true });
   await expect(tab).toBeVisible();
 
@@ -182,7 +182,7 @@ test('a terminal that finishes opening under the dialog leaves the keyboard to i
 }) => {
   await boot(page, { lockedAtLaunch: false, terminal: 'slow' });
 
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   const input = page.getByRole('dialog', { name: 'Unlock SSH key' }).getByLabel('Passphrase');
   await expect(input).toBeFocused();
 
@@ -201,7 +201,7 @@ test('a terminal that finishes opening under the dialog leaves the keyboard to i
 test('closing the dialog hands the keyboard back to the terminal it covered', async ({ page }) => {
   await boot(page, { lockedAtLaunch: false, terminal: 'ok' });
 
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   const terminalInput = page.locator('.xterm-helper-textarea');
   await expect(terminalInput).toBeFocused();
 
@@ -221,7 +221,7 @@ test('closing the dialog hands the keyboard back to the terminal it covered', as
 test('a prompt that opens just as a terminal comes back keeps the keyboard', async ({ page }) => {
   await boot(page, { lockedAtLaunch: false, terminal: 'ok' });
 
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
   await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
 

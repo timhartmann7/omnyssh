@@ -80,7 +80,7 @@ test('a spawner opens the host-picker and spawns a session for the chosen host',
 }) => {
   await bootWithHosts(page);
 
-  await page.getByRole('button', { name: 'Terminal' }).click();
+  await page.getByRole('complementary').getByRole('button', { name: 'Terminal' }).click();
   const picker = page.getByRole('dialog', { name: 'Pick a host' });
   await expect(picker).toBeVisible();
 
@@ -96,7 +96,7 @@ test('lists a shared host name once, as the host a session opens', async ({ page
   const twin = { ...HOSTS[0], hostname: 'web-1b.example.com', user: 'admin' };
   await bootWithHosts(page, [...HOSTS, twin]);
 
-  await page.getByRole('button', { name: 'Terminal' }).click();
+  await page.getByRole('complementary').getByRole('button', { name: 'Terminal' }).click();
   const picker = page.getByRole('dialog', { name: 'Pick a host' });
   const web = picker.getByRole('button', { name: /web-1/ });
   await expect(web).toHaveCount(1);

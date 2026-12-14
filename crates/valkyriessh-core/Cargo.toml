@@ -17,7 +17,7 @@ libc = "0.2"
 
 # SSH. The ring backend, not aws-lc-rs: aws-lc-sys needs cmake and NASM on
 # Windows. flate2 keeps zlib compression.
-russh = { version = "0.63.3", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 russh-sftp = "2.0"
 
 # Serialization

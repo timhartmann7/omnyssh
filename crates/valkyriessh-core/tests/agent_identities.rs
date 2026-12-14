@@ -120,14 +120,19 @@ impl server::Handler for Server {
     async fn auth_publickey_offered(
         &mut self,
         _user: &str,
-        key: &PublicKey,
+        offer: russh::server::PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
+        let key = offer.public_key.clone();
         self.offers.lock().unwrap().push(key.clone());
-        Ok(self.verdict(key))
+        Ok(self.verdict(&key))
     }
 
-    async fn auth_publickey(&mut self, _user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
-        Ok(self.verdict(key))
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        verified: russh::server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(self.verdict(verified.public_key))
     }
 
     async fn channel_open_session(
@@ -143,7 +148,10 @@ impl server::Handler for Server {
 
 impl Server {
     fn verdict(&self, key: &PublicKey) -> Auth {
-        if self.accepted.as_ref() == Some(key) {
+        // Fingerprint, not whole-key equality: russh 0.65 agent keys carry a
+        // comment the file-loaded ones do not, and PublicKey equality includes it.
+        let fp = key.fingerprint(russh::keys::HashAlg::Sha256);
+        if self.accepted.as_ref().is_some_and(|k| k.fingerprint(russh::keys::HashAlg::Sha256) == fp) {
             Auth::Accept
         } else {
             Auth::reject()
@@ -196,7 +204,9 @@ fn names(offers: &Mutex<Vec<PublicKey>>) -> Vec<&'static str> {
         .iter()
         .map(|key| {
             KEYS.into_iter()
-                .find(|name| public(name) == *key)
+                // Fingerprint: russh 0.65 agent/server keys carry a comment,
+                // file-loaded ones do not, and PublicKey equality includes it.
+                .find(|name| public(name).fingerprint(russh::keys::HashAlg::Sha256) == key.fingerprint(russh::keys::HashAlg::Sha256))
                 .unwrap_or("?")
         })
         .collect()

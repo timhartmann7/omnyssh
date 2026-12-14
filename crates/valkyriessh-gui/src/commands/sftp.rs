@@ -298,7 +298,6 @@ pub fn sftp_upload_dir(
         TransferDirection::Upload,
         local.clone(),
         remote.clone(),
-
     )?;
     Ok(())
 }
@@ -318,7 +317,6 @@ pub fn sftp_download_dir(
         TransferDirection::Download,
         remote.clone(),
         local.clone(),
-
     )?;
     Ok(())
 }

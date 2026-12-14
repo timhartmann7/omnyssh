@@ -85,7 +85,6 @@ fn enqueue_transfer(
     direction: TransferDirection,
     source: String,
     target: String,
-    make_command: impl Fn(TransferId) -> SftpCommand,
 ) -> Result<u64, CommandError> {
     // The core transfer id is allocated first so the queue item can carry it; both the
     // progress events and the final `SftpOpDone` resolve through this mapping.
@@ -105,8 +104,28 @@ fn enqueue_transfer(
         queue.activate_next(session_id)
     };
     if let Some(active_id) = active {
-        if let Some(active_transfer_id) = state.transfer_for_queue_item(active_id) {
-            state.send_sftp(session_id, make_command(active_transfer_id));
+        let active_item = state
+            .transfer_queue_items()
+            .into_iter()
+            .find(|item| item.id == active_id);
+        if let (Some(active_item), Some(active_transfer_id)) =
+            (active_item, state.transfer_for_queue_item(active_id))
+        {
+            // Build from the activated queue entry. The caller that wins activation
+            // may not be the caller that enqueued this item.
+            let command = match active_item.direction {
+                TransferDirection::Upload => SftpCommand::Upload {
+                    local: active_item.source,
+                    remote: active_item.target,
+                    transfer_id: active_transfer_id,
+                },
+                TransferDirection::Download => SftpCommand::Download {
+                    remote: active_item.source,
+                    local: active_item.target,
+                    transfer_id: active_transfer_id,
+                },
+            };
+            state.send_sftp(active_item.session_id, command);
         }
     }
     Ok(item_id)
@@ -129,11 +148,7 @@ pub fn sftp_upload(
         TransferDirection::Upload,
         local.clone(),
         remote.clone(),
-        |tid| SftpCommand::Upload {
-            local: local.clone(),
-            remote: remote.clone(),
-            transfer_id: tid,
-        },
+
     )?;
     Ok(())
 }
@@ -157,11 +172,7 @@ pub fn sftp_download(
         TransferDirection::Download,
         remote.clone(),
         local.clone(),
-        |tid| SftpCommand::Download {
-            remote: remote.clone(),
-            local: local.clone(),
-            transfer_id: tid,
-        },
+
     )?;
     Ok(())
 }

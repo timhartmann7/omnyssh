@@ -170,11 +170,15 @@ fn test_host(addr: std::net::SocketAddr) -> Host {
 /// Waits until `pred` holds on the event log, or panics with what was seen.
 async fn wait_until(events: &Arc<Mutex<Vec<String>>>, pred: impl Fn(&[String]) -> bool) {
     for _ in 0..500 {
-        let log = events.lock().expect("events lock");
-        if pred(&log) {
+        // Scoped so the guard is provably dropped before the sleep's await —
+        // clippy's await-holder lint rejects a manual `drop` in the loop body.
+        let matched = {
+            let log = events.lock().expect("events lock");
+            pred(&log)
+        };
+        if matched {
             return;
         }
-        drop(log);
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!(

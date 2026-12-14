@@ -113,13 +113,25 @@ fn enqueue_transfer(
         {
             // Build from the activated queue entry. The caller that wins activation
             // may not be the caller that enqueued this item.
-            let command = match active_item.direction {
-                TransferDirection::Upload => SftpCommand::Upload {
+            let is_directory = active_item.label.starts_with("upload dir ")
+                || active_item.label.starts_with("download dir ");
+            let command = match (active_item.direction, is_directory) {
+                (TransferDirection::Upload, true) => SftpCommand::UploadDir {
                     local: active_item.source,
                     remote: active_item.target,
                     transfer_id: active_transfer_id,
                 },
-                TransferDirection::Download => SftpCommand::Download {
+                (TransferDirection::Upload, false) => SftpCommand::Upload {
+                    local: active_item.source,
+                    remote: active_item.target,
+                    transfer_id: active_transfer_id,
+                },
+                (TransferDirection::Download, true) => SftpCommand::DownloadDir {
+                    remote: active_item.source,
+                    local: active_item.target,
+                    transfer_id: active_transfer_id,
+                },
+                (TransferDirection::Download, false) => SftpCommand::Download {
                     remote: active_item.source,
                     local: active_item.target,
                     transfer_id: active_transfer_id,
@@ -148,7 +160,6 @@ pub fn sftp_upload(
         TransferDirection::Upload,
         local.clone(),
         remote.clone(),
-
     )?;
     Ok(())
 }
@@ -172,7 +183,6 @@ pub fn sftp_download(
         TransferDirection::Download,
         remote.clone(),
         local.clone(),
-
     )?;
     Ok(())
 }
@@ -235,13 +245,25 @@ pub fn sftp_queue_retry(state: State<'_, GuiState>, id: u64) -> Result<(), Comma
             {
                 // Dispatch the item that was actually activated; another pending item
                 // may precede the one the user manually retried.
-                let cmd = match active_item.direction {
-                    TransferDirection::Upload => SftpCommand::Upload {
+                let is_directory = active_item.label.starts_with("upload dir ")
+                    || active_item.label.starts_with("download dir ");
+                let cmd = match (active_item.direction, is_directory) {
+                    (TransferDirection::Upload, true) => SftpCommand::UploadDir {
                         local: active_item.source,
                         remote: active_item.target,
                         transfer_id,
                     },
-                    TransferDirection::Download => SftpCommand::Download {
+                    (TransferDirection::Upload, false) => SftpCommand::Upload {
+                        local: active_item.source,
+                        remote: active_item.target,
+                        transfer_id,
+                    },
+                    (TransferDirection::Download, true) => SftpCommand::DownloadDir {
+                        remote: active_item.source,
+                        local: active_item.target,
+                        transfer_id,
+                    },
+                    (TransferDirection::Download, false) => SftpCommand::Download {
                         remote: active_item.source,
                         local: active_item.target,
                         transfer_id,
@@ -276,11 +298,7 @@ pub fn sftp_upload_dir(
         TransferDirection::Upload,
         local.clone(),
         remote.clone(),
-        |tid| SftpCommand::UploadDir {
-            local: local.clone(),
-            remote: remote.clone(),
-            transfer_id: tid,
-        },
+
     )?;
     Ok(())
 }
@@ -300,11 +318,7 @@ pub fn sftp_download_dir(
         TransferDirection::Download,
         remote.clone(),
         local.clone(),
-        |tid| SftpCommand::DownloadDir {
-            remote: remote.clone(),
-            local: local.clone(),
-            transfer_id: tid,
-        },
+
     )?;
     Ok(())
 }

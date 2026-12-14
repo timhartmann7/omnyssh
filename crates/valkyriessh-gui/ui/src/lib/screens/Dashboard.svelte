@@ -8,8 +8,8 @@
   // written, so only Delete stays manual-only.
   import { onDestroy, tick } from 'svelte';
   import { get } from 'svelte/store';
-  import type { HostDto, HostInputDto } from '$lib/bindings';
-  import { Surface, Chip, StatusDot, Icon, Button, statusToken } from '$lib/theme';
+  import type { HostDto, HostInputDto } from '#lib/bindings';
+  import { Surface, Chip, StatusDot, Icon, Button, statusToken } from '#lib/theme';
   import {
     serverCards,
     filterHosts,
@@ -22,11 +22,11 @@
     QUICK_ACTIONS,
     type ServerCard
   } from './serverCard';
-  import { dashboardView, type CardSort } from '$lib/stores/dashboardView';
-  import { spawnSession } from '$lib/stores/navigation';
-  import { streamerMode, displayHostname } from '$lib/stores/streamer';
-  import { hosts } from '$lib/stores/hosts';
-  import { lastError } from '$lib/stores/notifications';
+  import { dashboardView, type CardSort } from '#lib/stores/dashboardView';
+  import { spawnSession } from '#lib/stores/navigation';
+  import { streamerMode, displayHostname } from '#lib/stores/streamer';
+  import { hosts } from '#lib/stores/hosts';
+  import { lastError } from '#lib/stores/notifications';
   import {
     saveHost,
     deleteHost,
@@ -35,18 +35,18 @@
     refreshMetrics,
     tunnelStart,
     tunnelStop
-  } from '$lib/ipc/commands';
-  import { isGroupHotkey, isRefreshHotkey } from '$lib/stores/ui';
-  import { beginKeySetup, dismissKeySetup } from '$lib/stores/keySetup';
+  } from '#lib/ipc/commands';
+  import { isGroupHotkey, isRefreshHotkey } from '#lib/stores/ui';
+  import { beginKeySetup, dismissKeySetup } from '#lib/stores/keySetup';
   import { emptyForm, formFromHost } from './hostForm';
   import { clampToScroller, dropTarget, scrollParent, scrollStep, swallowClick } from './cardDrag';
   import HostEditor from './HostEditor.svelte';
   import KeySetupConfirm from './KeySetupConfirm.svelte';
-  import Modal from '$lib/components/Modal.svelte';
-  import Sparkline from '$lib/components/Sparkline.svelte';
-  import { metricHistory } from '$lib/stores/metrics';
+  import Modal from '#lib/components/Modal.svelte';
+  import Sparkline from '#lib/components/Sparkline.svelte';
+  import { metricHistory } from '#lib/stores/metrics';
   import MetricHistoryModal from './MetricHistoryModal.svelte';
-  import type { Status } from '$lib/theme';
+  import type { Status } from '#lib/theme';
   import {
     metricThresholds,
     METRIC_KEYS,
@@ -55,7 +55,7 @@
     resolveThreshold,
     type MetricKey,
     type MetricThresholdRule
-  } from '$lib/stores/metricThresholds';
+  } from '#lib/stores/metricThresholds';
 
   function sparkTone(
     label: string,

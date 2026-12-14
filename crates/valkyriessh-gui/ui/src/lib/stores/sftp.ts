@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import type { FileEntryDto, TransferProgressDto } from "$lib/bindings";
+import type { FileEntryDto, TransferProgressDto } from "#lib/bindings";
 
 // Per-session SFTP state for the dual-pane browser (tech-gui.md §3.2, §3.5), keyed by
 // the backend public session id — the same id the `sftp-*` events carry, so the router

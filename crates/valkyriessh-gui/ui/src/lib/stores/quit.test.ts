@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import type { CloseRequestedEvent, Window } from '@tauri-apps/api/window';
-import type { TunnelStatusDto } from '$lib/bindings';
+import type { TunnelStatusDto } from '#lib/bindings';
 import type { Session } from './sessions';
 import { newSession, type SftpSession } from './sftp';
 import { tunnels } from './tunnels';

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
-import type { KeySetupStepDto } from '$lib/bindings';
+import type { KeySetupStepDto } from '#lib/bindings';
 import {
   beginKeySetup,
   dismissKeySetup,

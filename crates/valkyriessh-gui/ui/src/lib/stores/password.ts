@@ -1,5 +1,5 @@
 import { derived, writable } from 'svelte/store';
-import type { PasswordRequired } from '$lib/bindings';
+import type { PasswordRequired } from '#lib/bindings';
 import { displayHostname } from './streamer';
 
 // Logins waiting for a password, oldest first. The dialog shows the first; each

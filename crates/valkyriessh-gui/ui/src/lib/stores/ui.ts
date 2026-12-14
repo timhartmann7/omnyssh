@@ -1,7 +1,7 @@
 import { get, writable } from 'svelte/store';
 import { dialogs } from './dialogs';
 import { palette } from './palette';
-import { isMac } from '$lib/platform';
+import { isMac } from '#lib/platform';
 
 // Sticky UI-chrome prefs (tech-gui.md §2, §3.5). Sidebar collapse is manual-only
 // (header button or ⌘B) and must survive restarts: persist canonically via

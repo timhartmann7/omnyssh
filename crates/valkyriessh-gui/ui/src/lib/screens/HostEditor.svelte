@@ -4,12 +4,12 @@
   // `formToInput`; on submit the parent persists + reloads, and a rejected save
   // surfaces inline without closing. Semantic tokens only.
   import { onMount, tick } from 'svelte';
-  import type { HostInputDto } from '$lib/bindings';
-  import { Button, Icon } from '$lib/theme';
-  import Modal from '$lib/components/Modal.svelte';
-  import Select from '$lib/components/Select.svelte';
-  import { isWindows } from '$lib/platform';
-  import { maskAddress, maskHostname, maskText, streamerMode } from '$lib/stores/streamer';
+  import type { HostInputDto } from '#lib/bindings';
+  import { Button, Icon } from '#lib/theme';
+  import Modal from '#lib/components/Modal.svelte';
+  import Select from '#lib/components/Select.svelte';
+  import { isWindows } from '#lib/platform';
+  import { maskAddress, maskHostname, maskText, streamerMode } from '#lib/stores/streamer';
   import { bracketed, emptyForwardRow, formToInput, type HostFormFields } from './hostForm';
 
   let {

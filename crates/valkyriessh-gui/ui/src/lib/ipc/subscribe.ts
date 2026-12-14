@@ -3,7 +3,7 @@
 // listen fails, already-registered listeners are disposed so none leak.
 
 import type { UnlistenFn } from '@tauri-apps/api/event';
-import { events } from '$lib/bindings';
+import { events } from '#lib/bindings';
 import {
   applyError,
   applyFilePreview,

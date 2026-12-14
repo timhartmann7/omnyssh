@@ -8,10 +8,10 @@
   // A listing on its way dims the current one: a remote one can wait behind a transfer.
   // Semantic tokens only — no colour literals (§5.1).
   import type { Snippet } from 'svelte';
-  import { Icon } from '$lib/theme';
-  import type { FileEntryDto } from '$lib/bindings';
-  import { formatBytes, formatDate, type Pane, type PaneSide } from '$lib/stores/sftp';
-  import { maskText } from '$lib/stores/streamer';
+  import { Icon } from '#lib/theme';
+  import type { FileEntryDto } from '#lib/bindings';
+  import { formatBytes, formatDate, type Pane, type PaneSide } from '#lib/stores/sftp';
+  import { maskText } from '#lib/stores/streamer';
 
   let {
     title,

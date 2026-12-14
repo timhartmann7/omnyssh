@@ -2,10 +2,10 @@
   // Per-host snippet results (tech-gui.md §2.2), driven by the `snippetRun` store:
   // each target host shows pending → ok/failed with its output. Colour lives only in
   // the status dot, per the brandbook. Rendered while a run is active and not dismissed.
-  import { StatusDot, Button, type Status } from '$lib/theme';
-  import Modal from '$lib/components/Modal.svelte';
-  import { snippetRun, clearRun, type SnippetResultEntry } from '$lib/stores/snippets';
-  import { maskText } from '$lib/stores/streamer';
+  import { StatusDot, Button, type Status } from '#lib/theme';
+  import Modal from '#lib/components/Modal.svelte';
+  import { snippetRun, clearRun, type SnippetResultEntry } from '#lib/stores/snippets';
+  import { maskText } from '#lib/stores/streamer';
 
   function dot(entry: SnippetResultEntry): Status {
     if (entry.pending) return 'unknown';

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import type { ConnectionStatusDto, HostDto, MetricsDto } from '$lib/bindings';
-import type { HostServices } from '$lib/stores/services';
+import type { ConnectionStatusDto, HostDto, MetricsDto } from '#lib/bindings';
+import type { HostServices } from '#lib/stores/services';
 import {
   deriveCard,
   deriveTunnel,
@@ -360,9 +360,9 @@ describe('custom order with repeated host names', () => {
 async function freshNav() {
   vi.resetModules();
   const { QUICK_ACTIONS: actions } = await import('./serverCard');
-  const { spawnSession } = await import('$lib/stores/navigation');
-  const { sessions } = await import('$lib/stores/sessions');
-  const { activeEntity } = await import('$lib/stores/activeEntity');
+  const { spawnSession } = await import('#lib/stores/navigation');
+  const { sessions } = await import('#lib/stores/sessions');
+  const { activeEntity } = await import('#lib/stores/activeEntity');
   return { actions, spawnSession, sessions, activeEntity };
 }
 

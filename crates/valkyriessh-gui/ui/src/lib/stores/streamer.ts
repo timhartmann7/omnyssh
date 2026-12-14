@@ -1,5 +1,5 @@
 import { derived, writable } from 'svelte/store';
-import type { HostDto } from '$lib/bindings';
+import type { HostDto } from '#lib/bindings';
 import { hosts } from './hosts';
 
 // Streamer mode: a privacy pref that swaps real host addresses in the UI for

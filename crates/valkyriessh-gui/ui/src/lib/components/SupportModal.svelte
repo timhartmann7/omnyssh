@@ -5,12 +5,12 @@
   // language (§04) — a calm light-weight headline with a single bold emphasis, flat
   // hairline action rows, and a pill arrow that leans on hover. It is an overlay, never
   // the active entity, so it leaves the exactly-one-active invariant untouched (§2).
-  import { Icon, type IconName } from '$lib/theme';
+  import { Icon, type IconName } from '#lib/theme';
   import Logo from './Logo.svelte';
   import Modal from './Modal.svelte';
-  import { support } from '$lib/stores/support';
-  import { openExternal } from '$lib/ipc/openExternal';
-  import { lastError } from '$lib/stores/notifications';
+  import { support } from '#lib/stores/support';
+  import { openExternal } from '#lib/ipc/openExternal';
+  import { lastError } from '#lib/stores/notifications';
 
   type Link = { icon: IconName; title: string; locator: string; url: string };
 

@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import { commands } from "$lib/bindings";
+import { commands } from "#lib/bindings";
 
 export type EditorSource =
   { kind: "remote"; sessionId: number } | { kind: "local" };

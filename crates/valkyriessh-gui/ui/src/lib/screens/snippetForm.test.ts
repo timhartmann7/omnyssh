@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SnippetDto } from '$lib/bindings';
+import type { SnippetDto } from '#lib/bindings';
 import {
   declaredParams,
   emptyForm,

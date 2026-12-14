@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { KeySetupStepDto } from '$lib/bindings';
+import type { KeySetupStepDto } from '#lib/bindings';
 
 // Auto SSH key-setup progress (tech-gui.md §4.2). One active run at a time, mirroring
 // the TUI's single-popup model — a new run replaces any prior one. The reducers are

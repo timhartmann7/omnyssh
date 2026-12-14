@@ -3,7 +3,7 @@
 // validation mirrors the TUI's `SnippetForm::to_snippet` so both frontends produce
 // the same `snippets.toml` shape.
 
-import type { SnippetDto, SnippetScopeDto } from '$lib/bindings';
+import type { SnippetDto, SnippetScopeDto } from '#lib/bindings';
 
 /** The editable form fields (tags/params are comma-separated raw text). */
 export interface SnippetFormFields {

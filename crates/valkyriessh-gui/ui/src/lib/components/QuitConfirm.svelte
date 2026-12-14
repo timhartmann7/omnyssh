@@ -2,10 +2,10 @@
   // Asks before a quit cuts off live work (stores/quit.ts). Cancel holds the focus, so
   // a stray Enter or a key meant for the terminal never quits.
   import Modal from './Modal.svelte';
-  import { confirmQuit, quitPrompt } from '$lib/stores/quit';
-  import { traySupport } from '$lib/stores/tray';
-  import { activeEntity } from '$lib/stores/activeEntity';
-  import { isMac } from '$lib/platform';
+  import { confirmQuit, quitPrompt } from '#lib/stores/quit';
+  import { traySupport } from '#lib/stores/tray';
+  import { activeEntity } from '#lib/stores/activeEntity';
+  import { isMac } from '#lib/platform';
 
   let { summary }: { summary: string } = $props();
 

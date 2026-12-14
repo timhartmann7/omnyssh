@@ -352,10 +352,7 @@ async fn a_code_challenge_is_asked_of_the_frontend_verbatim() {
                 // login lands here too. Cancel it so that login refuses at once
                 // instead of waiting on an answer meant for another screen.
                 if host_name != "2fa" {
-                    let _ = valkyriessh_core::ssh::password::answer_kbd_challenge(
-                        request_id,
-                        None,
-                    );
+                    let _ = valkyriessh_core::ssh::password::answer_kbd_challenge(request_id, None);
                     continue;
                 }
                 recorder.lock().unwrap().push((prompt, echo));

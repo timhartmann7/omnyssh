@@ -132,8 +132,14 @@ pub struct Host {
     /// otherwise use up the server's `MaxAuthTries` first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub identities_only: bool,
-    /// Password for password-based authentication (not recommended, used for initial setup).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Password for password-based authentication.
+    ///
+    /// NEVER persisted to `hosts.toml` (issue #100): legacy plaintext values in
+    /// existing config files are still parsed into this field on load, but any
+    /// save drops them from disk. The persistent home for secrets is the
+    /// encrypted vault in [`crate::config::vault`]. When no password is present
+    /// at connect time the interactive prompt flow (PasswordRequired) applies.
+    #[serde(default, skip_serializing)]
     pub password: Option<String>,
     /// ProxyJump host alias (for bastion / jump-host setups).
     #[serde(skip_serializing_if = "Option::is_none")]

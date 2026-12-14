@@ -49,6 +49,14 @@ vt100 = { package = "vt100-omnyssh", version = "0.15" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 semver = "1"
 sha2 = "0.10"
+
+# Password vault (#100/#149): argon2id KDF (already built via russh's ssh-key),
+# AES-256-GCM through ring (already built as russh's crypto backend), getrandom
+# for salt/nonce. All three are already in Cargo.lock at these versions, so no
+# new compile units enter the workspace graph.
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+ring = "0.17"
+getrandom = "0.3"
 flate2 = "1"
 tar = "0.4"
 self-replace = "1"

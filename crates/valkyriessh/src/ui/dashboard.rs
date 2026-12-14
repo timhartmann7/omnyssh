@@ -117,20 +117,39 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState)
 
 fn render_header(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState) {
     let hlv = &view.host_list;
-    let mut spans = vec![
-        Span::styled(
-            " Dashboard ",
-            Style::default()
-                .fg(view.theme.title)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  ", Style::default()),
-        Span::styled(
-            format!("[sort: {}]", hlv.sort_order.label()),
-            Style::default().fg(view.theme.accent),
-        ),
-        Span::styled("  ", Style::default()),
-    ];
+    let total = state.hosts.len();
+    let online = state
+        .hosts
+        .iter()
+        .filter(|h| {
+            matches!(
+                state.connection_statuses.get(&h.name),
+                Some(valkyriessh_core::ssh::client::ConnectionStatus::Connected)
+            )
+        })
+        .count();
+
+    let mut spans = crate::ui::theme::brand_gradient_spans();
+    let badge_style = if total > 0 && online > 0 {
+        Style::default()
+            .fg(view.theme.form_focused_fg)
+            .bg(view.theme.text_success)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+            .fg(view.theme.text_muted)
+            .bg(view.theme.selected_bg)
+    };
+    spans.push(Span::styled(
+        format!(" [{online}/{total} ONLINE] "),
+        badge_style,
+    ));
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(
+        format!("[sort: {}]", hlv.sort_order.label()),
+        Style::default().fg(view.theme.accent),
+    ));
+    spans.push(Span::raw("  "));
     if let Some(tag) = &hlv.tag_filter {
         spans.push(Span::styled(
             format!("[filter: {}]", tag),
@@ -307,6 +326,7 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState
                         monitoring: host.monitoring,
                         monitor_port: host.monitor_port,
                         has_forwards: !host.local_forwards.is_empty(),
+                        forward_count: host.local_forwards.len(),
                         tunnel: state.tunnel_statuses.get(&host.name),
                     },
                     is_selected,

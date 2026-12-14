@@ -31,12 +31,12 @@ pub const CARD_HEIGHT: u16 = 9;
 // Status indicators
 // ---------------------------------------------------------------------------
 
-fn status_dot(status: Option<&ConnectionStatus>) -> (&'static str, Color) {
+fn status_dot(status: Option<&ConnectionStatus>, theme: &Theme) -> (&'static str, Color) {
     match status {
-        Some(ConnectionStatus::Connected) => ("●", Color::Green),
-        Some(ConnectionStatus::Connecting) => ("◐", Color::Yellow),
-        Some(ConnectionStatus::Failed(_)) => ("✗", Color::Red),
-        Some(ConnectionStatus::Unknown) | None => ("?", Color::DarkGray),
+        Some(ConnectionStatus::Connected) => ("●", theme.text_success),
+        Some(ConnectionStatus::Connecting) => ("◐", theme.text_warning),
+        Some(ConnectionStatus::Failed(_)) => ("✗", theme.text_error),
+        Some(ConnectionStatus::Unknown) | None => ("?", theme.text_muted),
     }
 }
 
@@ -71,6 +71,8 @@ pub struct CardData<'a> {
     pub monitor_port: Option<u16>,
     /// Whether the host defines port forwards, and so has a tunnel to show.
     pub has_forwards: bool,
+    /// Number of configured local port forwards (shown as a violet tunnel badge).
+    pub forward_count: usize,
     /// The tunnel's status; `None` when it is not running.
     pub tunnel: Option<&'a TunnelStatus>,
 }
@@ -109,7 +111,7 @@ pub fn render_card(
     let metrics = data.metrics;
     let status = data.status;
     // ---- Border ----
-    let (dot, dot_color) = status_dot(status);
+    let (dot, dot_color) = status_dot(status, theme);
     // The tunnel glyph takes two more columns from the name.
     let reserved = if data.has_forwards { 8 } else { 6 };
     let title = format!(
@@ -134,11 +136,7 @@ pub fn render_card(
     } else {
         theme.title
     };
-    let border_type = if is_selected {
-        BorderType::Double
-    } else {
-        BorderType::Rounded
-    };
+    let border_type = BorderType::Rounded;
 
     let block = Block::default()
         .title(title)
@@ -189,9 +187,9 @@ pub fn render_card(
         inner.width.saturating_sub(user_port.len() as u16 + 1) as usize,
     );
     let addr_line = Line::from(vec![
-        Span::styled(hostname_trunc, Style::default().fg(Color::Cyan)),
+        Span::styled(hostname_trunc, Style::default().fg(theme.text_secondary)),
         Span::raw(" "),
-        Span::styled(user_port, Style::default().fg(Color::DarkGray)),
+        Span::styled(user_port, Style::default().fg(theme.text_muted)),
     ]);
     frame.render_widget(Paragraph::new(addr_line), rows[0]);
 
@@ -222,25 +220,30 @@ pub fn render_card(
         let cpu = metrics.and_then(|m| m.cpu_percent);
         let ram = metrics.and_then(|m| m.ram_percent);
         frame.render_widget(
-            Paragraph::new(render_cpu_ram_line(cpu, ram, inner.width)),
+            Paragraph::new(render_cpu_ram_line(cpu, ram, theme)),
             rows[1],
         );
 
-        // Row 2: DSK + Uptime combined (A.4.1 spec: "DSK: ████░░ 61%  Up: 43 days")
+        // Row 2: GPU (when available) or DSK + Uptime combined
+        let gpu = metrics.and_then(|m| m.gpu_percent);
         let disk = metrics.and_then(|m| m.disk_percent);
         let uptime_str = metrics.and_then(|m| m.uptime.as_deref()).unwrap_or("");
         frame.render_widget(
-            Paragraph::new(render_disk_uptime_line(disk, uptime_str, inner.width)),
+            Paragraph::new(if gpu.is_some() {
+                render_labeled_metric_uptime_line("GPU: ", gpu, uptime_str, theme)
+            } else {
+                render_labeled_metric_uptime_line("DSK: ", disk, uptime_str, theme)
+            }),
             rows[2],
         );
     }
 
-    // Row 3: horizontal separator (A.4.1 spec: "│───────────────────────────────│")
+    // Row 3: horizontal separator
     let separator = "─".repeat(inner.width as usize);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             separator,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.border),
         ))),
         rows[3],
     );
@@ -258,19 +261,37 @@ pub fn render_card(
         }
     }
 
-    // Row 6: tags
+    // Row 6: violet tunnel pill badge + tags
+    let mut footer_spans: Vec<Span> = Vec::new();
+    if data.forward_count > 0 {
+        let label = if data.forward_count == 1 {
+            " [1 Tunnel] ".to_string()
+        } else {
+            format!(" [{} Tunnels] ", data.forward_count)
+        };
+        footer_spans.push(Span::styled(
+            label,
+            Style::default()
+                .fg(theme.form_focused_fg)
+                .bg(theme.highlight)
+                .add_modifier(Modifier::BOLD),
+        ));
+        if !tags.is_empty() {
+            footer_spans.push(Span::raw(" "));
+        }
+    }
     if !tags.is_empty() {
-        let tag_spans: Vec<Span> = tags
-            .iter()
-            .flat_map(|t| {
-                [
-                    Span::styled("[", Style::default().fg(Color::DarkGray)),
-                    Span::styled(t.as_str(), Style::default().fg(Color::Gray)),
-                    Span::styled("] ", Style::default().fg(Color::DarkGray)),
-                ]
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(Line::from(tag_spans)), rows[6]);
+        for t in tags {
+            footer_spans.push(Span::styled("[", Style::default().fg(theme.border)));
+            footer_spans.push(Span::styled(
+                t.as_str(),
+                Style::default().fg(theme.text_secondary),
+            ));
+            footer_spans.push(Span::styled("] ", Style::default().fg(theme.border)));
+        }
+    }
+    if !footer_spans.is_empty() {
+        frame.render_widget(Paragraph::new(Line::from(footer_spans)), rows[6]);
     }
 }
 
@@ -278,95 +299,102 @@ pub fn render_card(
 // Combined metric line rendering (A.4.1 Enriched format)
 // ---------------------------------------------------------------------------
 
-/// Render CPU + RAM on one line: "CPU: ████░░ 73%  RAM: 2.1/4GB"
-fn render_cpu_ram_line(cpu: Option<f64>, ram: Option<f64>, _width: u16) -> Line<'static> {
+/// Render CPU + RAM on one line: "CPU: ████░░ 73%  RAM: ████░░ 68%"
+fn render_cpu_ram_line(cpu: Option<f64>, ram: Option<f64>, theme: &Theme) -> Line<'static> {
     let mut spans = Vec::new();
 
     // CPU part with compact bar
-    spans.push(Span::styled("CPU: ", Style::default().fg(Color::Gray)));
+    spans.push(Span::styled(
+        "CPU: ",
+        Style::default().fg(theme.text_secondary),
+    ));
     if let Some(pct) = cpu {
-        let bar_width = 6; // Fixed short bar
+        let bar_width = 6;
         let filled = ((pct / 100.0) * bar_width as f64).round() as usize;
         let filled = filled.min(bar_width);
-        let mut bar = String::with_capacity(bar_width * 3);
-        for _ in 0..filled {
-            bar.push('█');
-        }
-        for _ in filled..bar_width {
-            bar.push('░');
-        }
         let color = threshold_color(pct);
-        spans.push(Span::styled(bar, Style::default().fg(color)));
+        if filled > 0 {
+            spans.push(Span::styled("█".repeat(filled), Style::default().fg(color)));
+        }
+        if filled < bar_width {
+            spans.push(Span::styled(
+                "░".repeat(bar_width - filled),
+                Style::default().fg(theme.border),
+            ));
+        }
         spans.push(Span::styled(
             format!(" {:>3.0}%", pct),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ));
     } else {
-        spans.push(Span::styled(
-            "░░░░░░ --",
-            Style::default().fg(Color::DarkGray),
-        ));
+        spans.push(Span::styled("░░░░░░ --", Style::default().fg(theme.border)));
     }
 
     spans.push(Span::raw("  "));
 
     // RAM part with compact bar
-    spans.push(Span::styled("RAM: ", Style::default().fg(Color::Gray)));
+    spans.push(Span::styled(
+        "RAM: ",
+        Style::default().fg(theme.text_secondary),
+    ));
     if let Some(pct) = ram {
         let bar_width = 6;
         let filled = ((pct / 100.0) * bar_width as f64).round() as usize;
         let filled = filled.min(bar_width);
-        let mut bar = String::with_capacity(bar_width * 3);
-        for _ in 0..filled {
-            bar.push('█');
-        }
-        for _ in filled..bar_width {
-            bar.push('░');
-        }
         let color = threshold_color(pct);
-        spans.push(Span::styled(bar, Style::default().fg(color)));
+        if filled > 0 {
+            spans.push(Span::styled("█".repeat(filled), Style::default().fg(color)));
+        }
+        if filled < bar_width {
+            spans.push(Span::styled(
+                "░".repeat(bar_width - filled),
+                Style::default().fg(theme.border),
+            ));
+        }
         spans.push(Span::styled(
             format!(" {:>3.0}%", pct),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ));
     } else {
-        spans.push(Span::styled(
-            "░░░░░░ --",
-            Style::default().fg(Color::DarkGray),
-        ));
+        spans.push(Span::styled("░░░░░░ --", Style::default().fg(theme.border)));
     }
 
     Line::from(spans)
 }
 
-/// Render Disk + Uptime on one line: "DSK: ████░░ 61%  Up: 43 days"
-fn render_disk_uptime_line(disk: Option<f64>, uptime: &str, _width: u16) -> Line<'static> {
+/// Render Disk or GPU + Uptime on one line: "DSK: ████░░ 61%  Up: 43 days"
+fn render_labeled_metric_uptime_line(
+    label: &'static str,
+    metric: Option<f64>,
+    uptime: &str,
+    theme: &Theme,
+) -> Line<'static> {
     let mut spans = Vec::new();
 
-    // Disk part with compact bar
-    spans.push(Span::styled("DSK: ", Style::default().fg(Color::Gray)));
-    if let Some(pct) = disk {
+    spans.push(Span::styled(
+        label,
+        Style::default().fg(theme.text_secondary),
+    ));
+    if let Some(pct) = metric {
         let bar_width = 6;
         let filled = ((pct / 100.0) * bar_width as f64).round() as usize;
         let filled = filled.min(bar_width);
-        let mut bar = String::with_capacity(bar_width * 3);
-        for _ in 0..filled {
-            bar.push('█');
-        }
-        for _ in filled..bar_width {
-            bar.push('░');
-        }
         let color = threshold_color(pct);
-        spans.push(Span::styled(bar, Style::default().fg(color)));
+        if filled > 0 {
+            spans.push(Span::styled("█".repeat(filled), Style::default().fg(color)));
+        }
+        if filled < bar_width {
+            spans.push(Span::styled(
+                "░".repeat(bar_width - filled),
+                Style::default().fg(theme.border),
+            ));
+        }
         spans.push(Span::styled(
             format!(" {:>3.0}%", pct),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ));
     } else {
-        spans.push(Span::styled(
-            "░░░░░░ --",
-            Style::default().fg(Color::DarkGray),
-        ));
+        spans.push(Span::styled("░░░░░░ --", Style::default().fg(theme.border)));
     }
 
     spans.push(Span::raw("  "));

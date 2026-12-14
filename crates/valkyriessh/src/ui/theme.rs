@@ -16,20 +16,52 @@
 //! let badge_style = Style::default().fg(theme.key_badge_fg).bg(theme.key_badge_bg);
 //! ```
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Span;
 
 use valkyriessh_core::ssh::metrics::{threshold_level, ThresholdLevel};
 
 /// Returns the display colour for a metric percentage.
 ///
-/// The severity level comes from the metrics module; mapping a level to a
-/// colour is a UI concern and lives here.
+/// Uses ValkyrieSSH's truecolor emerald/amber/coral palette so bars stay crisp
+/// and consistent across dark terminal themes.
 pub fn threshold_color(percent: f64) -> Color {
     match threshold_level(percent) {
-        ThresholdLevel::Ok => Color::Green,
-        ThresholdLevel::Warn => Color::Yellow,
-        ThresholdLevel::Crit => Color::Red,
+        ThresholdLevel::Ok => Color::Rgb(52, 211, 153), // emerald (#34d399)
+        ThresholdLevel::Warn => Color::Rgb(251, 191, 36), // amber (#fbbf24)
+        ThresholdLevel::Crit => Color::Rgb(248, 113, 113), // coral (#f87171)
     }
+}
+
+/// Renders the `⚔ VALKYRIESSH` title with a smooth electric cyan -> violet gradient.
+pub fn brand_gradient_spans() -> Vec<Span<'static>> {
+    const TITLE: &str = "VALKYRIESSH";
+    let (r0, g0, b0) = (34.0_f32, 211.0_f32, 238.0_f32); // #22d3ee
+    let (r1, g1, b1) = (167.0_f32, 139.0_f32, 250.0_f32); // #a78bfa
+    let chars: Vec<char> = TITLE.chars().collect();
+    let last = (chars.len().saturating_sub(1)).max(1) as f32;
+
+    let mut spans = Vec::with_capacity(chars.len() + 2);
+    spans.push(Span::styled(
+        " ⚔ ",
+        Style::default()
+            .fg(Color::Rgb(34, 211, 238))
+            .add_modifier(Modifier::BOLD),
+    ));
+    for (i, ch) in chars.into_iter().enumerate() {
+        let t = i as f32 / last;
+        let r = (r0 + (r1 - r0) * t).round() as u8;
+        let g = (g0 + (g1 - g0) * t).round() as u8;
+        let b = (b0 + (b1 - b0) * t).round() as u8;
+        spans.push(Span::styled(
+            ch.to_string(),
+            Style::default()
+                .fg(Color::Rgb(r, g, b))
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::raw(" "));
+    spans
 }
 
 /// A colour palette used throughout the TUI.

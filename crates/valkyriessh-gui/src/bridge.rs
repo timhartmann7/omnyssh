@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 use tokio::sync::mpsc;
 use valkyriessh_core::event::{CoreEvent, SessionId, TransferStage};
+use valkyriessh_core::ssh::sftp::SftpCommand;
 
 pub async fn forward_core_events(
     app: AppHandle,

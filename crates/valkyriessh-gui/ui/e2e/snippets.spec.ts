@@ -10,6 +10,17 @@ const HOSTS = [
   { name: 'db-1', hostname: 'db-1.example.com', user: 'root', port: 22, tags: [], source: 'manual', hasKey: false, localForwards: [], tunnelAutostart: false, forwardAgent: false }
 ];
 
+// Five hosts so the runner shows its search + quick select/deselect bar (#137),
+// including a read-only host (must be skipped by Select all) and a production
+// host (must still require the confirm checkbox).
+const MANY_HOSTS = [
+  ...HOSTS,
+  { name: 'app-2', hostname: 'app-2.example.com', user: 'deploy', port: 22, tags: [], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false },
+  { name: 'cache-1', hostname: 'cache-1.example.com', user: 'ops', port: 22, tags: [], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false },
+  { name: 'ci-1', hostname: 'ci-1.example.com', user: 'ci', port: 22, tags: [], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false, readOnly: true },
+  { name: 'prod-eu-1', hostname: 'prod-eu-1.example.com', user: 'root', port: 22, tags: [], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false, environment: 'production' }
+];
+
 const SNIPPETS = [
   { name: 'uptime', command: 'uptime -p', scope: 'global' },
   { name: 'restart-web', command: 'systemctl restart {{service}}', scope: 'global', params: ['service'] }
@@ -198,4 +209,53 @@ test('lists a shared host name once in the runner, as the host a run uses', asyn
   await web.click();
   await expect(web).toHaveAttribute('aria-checked', 'true');
   await expect(runner.getByText('Run on 1 of 2')).toBeVisible();
+});
+
+test('select all picks the visible hosts and skips read-only ones (#137)', async ({ page }) => {
+  await boot(page, SNIPPETS, MANY_HOSTS);
+  await page.getByRole('button', { name: 'Run uptime' }).click();
+  const runner = page.getByRole('dialog', { name: 'Run snippet' });
+
+  await runner.getByRole('button', { name: 'Select all' }).click();
+
+  // ci-1 is read-only: Select all must not offer it (it would block the run).
+  await expect(runner.getByRole('checkbox', { name: 'web-1' })).toHaveAttribute('aria-checked', 'true');
+  await expect(runner.getByRole('checkbox', { name: 'ci-1' })).toHaveAttribute('aria-checked', 'false');
+  // prod-eu-1 IS selectable, but the production confirm gate stays authoritative.
+  await expect(runner.getByRole('checkbox', { name: 'prod-eu-1' })).toHaveAttribute('aria-checked', 'true');
+  await expect(runner.getByText('Run on 4 of 5')).toBeVisible();
+  await expect(runner.getByRole('button', { name: /Run on 4 hosts/ })).toBeDisabled();
+  // Confirming production unlocks the run without touching read-only semantics.
+  await runner.getByLabel(/I confirm running/).check();
+  await expect(runner.getByRole('button', { name: /Run on 4 hosts/ })).toBeEnabled();
+});
+
+test('deselect all clears the selection including filtered-out hosts (#137)', async ({ page }) => {
+  await boot(page, SNIPPETS, MANY_HOSTS);
+  await page.getByRole('button', { name: 'Run uptime' }).click();
+  const runner = page.getByRole('dialog', { name: 'Run snippet' });
+
+  await runner.getByRole('button', { name: 'Select all' }).click();
+  await expect(runner.getByText('Run on 4 of 5')).toBeVisible();
+
+  // Filter to one host, then deselect all: hosts hidden by the filter are cleared too.
+  await runner.getByLabel('Filter hosts').fill('web');
+  await expect(runner.getByRole('checkbox', { name: 'db-1' })).toHaveCount(0);
+  await runner.getByRole('button', { name: 'Deselect all' }).click();
+  await expect(runner.getByText('Run on 0 of 5')).toBeVisible();
+});
+
+test('search filters the host list case-insensitively (#137)', async ({ page }) => {
+  await boot(page, SNIPPETS, MANY_HOSTS);
+  await page.getByRole('button', { name: 'Run uptime' }).click();
+  const runner = page.getByRole('dialog', { name: 'Run snippet' });
+
+  await runner.getByLabel('Filter hosts').fill('WEB');
+  await expect(runner.getByRole('checkbox', { name: 'web-1' })).toBeVisible();
+  await expect(runner.getByRole('checkbox', { name: 'db-1' })).toHaveCount(0);
+  await expect(runner.getByRole('checkbox', { name: 'ci-1' })).toHaveCount(0);
+
+  // A query matching nothing shows the empty-state hint, not a blank list.
+  await runner.getByLabel('Filter hosts').fill('zzz');
+  await expect(runner.getByText(/No hosts match/)).toBeVisible();
 });

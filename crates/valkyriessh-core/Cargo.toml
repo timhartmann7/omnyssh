@@ -65,6 +65,10 @@ self-replace = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
+# PuTTY Pageant on Windows: russh's own agent fallback crate, which also gives
+# the running-check `agent_running` asks.
+pageant = "0.2"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["full", "test-util"] }
 tempfile = "3"

@@ -15,13 +15,11 @@
 //! - Command timeout: 30 seconds
 
 use std::borrow::Cow;
-#[cfg(unix)]
 use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
 use std::sync::{MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -623,7 +621,8 @@ impl SshSession {
     /// Connect and authenticate to `host`.
     ///
     /// Authentication is attempted in order:
-    /// 1. SSH agent (unix only, via `SSH_AUTH_SOCK`).
+    /// 1. SSH agent: `SSH_AUTH_SOCK` on unix; the OpenSSH named pipe, then
+    ///    PuTTY Pageant, on Windows — only when one is actually running.
     /// 2. Identity file specified in the host config (`identity_file`).
     /// 3. Default key files (`~/.ssh/id_ed25519`, `id_rsa`, etc.).
     /// 4. Password: one typed for this login earlier in the session, then the
@@ -841,23 +840,37 @@ pub(crate) async fn connect_for_shell(
 
 /// Whether a terminal to `host` lends the local agent. With no agent running there
 /// is nothing to lend, and offering one anyway would leave the remote shell an
-/// `SSH_AUTH_SOCK` that leads nowhere.
+/// `SSH_AUTH_SOCK` that leads nowhere. Lending stays unix-only for now (the
+/// carried stream speaks to `SSH_AUTH_SOCK`), so Windows never lends.
 pub(crate) fn forwards_agent(host: &Host) -> bool {
-    host.forward_agent && agent_running()
+    #[cfg(unix)]
+    {
+        host.forward_agent && agent_running()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = host;
+        false
+    }
 }
 
-/// Whether an agent answers at `SSH_AUTH_SOCK`: the variable outlives an agent that
-/// has stopped. A local connect, so it costs nothing to ask.
+/// Whether an agent answers locally: on unix, whether one answers at
+/// `SSH_AUTH_SOCK` — the variable outlives an agent that has stopped. A local
+/// connect, so it costs nothing to ask.
 #[cfg(unix)]
 fn agent_running() -> bool {
     std::env::var_os("SSH_AUTH_SOCK")
         .is_some_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
 }
 
-/// Agent authentication is unix-only, and so is lending the agent.
-#[cfg(not(unix))]
+/// The OpenSSH agent service's pipe, or a running PuTTY Pageant: the two ways
+/// an agent answers on Windows. Both probes fail at once when nothing listens.
+#[cfg(windows)]
 fn agent_running() -> bool {
-    false
+    tokio::net::windows::named_pipe::ClientOptions::new()
+        .open(AGENT_PIPE)
+        .is_ok()
+        || pageant::is_pageant_running()
 }
 
 /// Both entry points share it, so every native SSH path honors the same keys,
@@ -1550,24 +1563,20 @@ async fn authenticate(
 
     // 1. Try SSH agent first — it handles passphrase-protected keys and is the
     //    most common auth method for non-interactive clients.
-    #[cfg(unix)]
-    let (handle, turned_down, mut rsa) = {
-        let identities = Identities {
-            keys: host_identities(host).await,
-            only: host.identities_only,
-        };
-        let (handle, accepted, turned_down, rsa) =
-            agent_login(handle, &user, user_started, identities, rsa, no_method).await?;
-        if accepted {
-            return Ok((handle, KeyAuth::Accepted));
-        }
-        (handle, turned_down, rsa)
+    // Only when one is actually running: a connect to nothing would just burn
+    // the timeout.
+    let identities = Identities {
+        keys: host_identities(host).await,
+        only: host.identities_only,
     };
-    #[cfg(not(unix))]
-    let (turned_down, mut rsa): (Vec<PublicKey>, RsaHash) = {
-        let _ = user_started;
-        (Vec::new(), rsa)
+    let (handle, accepted, turned_down, mut rsa) = if agent_running() {
+        agent_login(handle, &user, user_started, identities, rsa, no_method).await?
+    } else {
+        (handle, false, Vec::new(), rsa)
     };
+    if accepted {
+        return Ok((handle, KeyAuth::Accepted));
+    }
     let mut handle = handle;
 
     // 2. Try explicit identity_file from host config. Here and below a key the
@@ -1711,7 +1720,6 @@ fn rsa_sigs(ident: &[u8]) -> RsaSigs {
 }
 
 /// Which agent keys a login offers, and in what order.
-#[cfg(unix)]
 struct Identities {
     /// The host's own keys, offered first.
     keys: Vec<PublicKey>,
@@ -1719,7 +1727,6 @@ struct Identities {
     only: bool,
 }
 
-#[cfg(unix)]
 impl Identities {
     /// The agent's keys in the order to offer them; the rest keep the agent's.
     fn order(&self, agent: Vec<PublicKey>) -> Vec<PublicKey> {
@@ -1741,7 +1748,6 @@ impl Identities {
 /// The public keys `host` is set up with: its identity file's, or under
 /// `IdentitiesOnly` the default keys', as ssh(1) takes them. File reads, so off
 /// the async workers.
-#[cfg(unix)]
 async fn host_identities(host: &Host) -> Vec<PublicKey> {
     let paths: Vec<String> = match (&host.identity_file, host.identities_only) {
         (Some(path), _) => vec![path.clone()],
@@ -1849,12 +1855,10 @@ fn note_methods(result: &client::AuthResult, no_method: &AtomicBool) {
 
 /// How long the SSH agent gets to answer the connect and the key listing. An
 /// agent that accepts and never replies must not stall the whole login.
-#[cfg(unix)]
 const AGENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long one agent signature may take. It can wait on the user (a confirm
 /// dialog, a PIN, Touch ID).
-#[cfg(unix)]
 const SIGN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Upper bound on the agent's share of one hop's login, for callers that time
@@ -1864,7 +1868,6 @@ const AGENT_BUDGET: Duration = Duration::from_secs(70);
 /// Agent keys whose signature was turned down or timed out, by fingerprint.
 /// Background logins skip them, so a confirm dialog the user said no to does
 /// not come back every time a poller reconnects.
-#[cfg(unix)]
 fn refused_agent_keys() -> MutexGuard<'static, HashSet<String>> {
     static REFUSED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     REFUSED
@@ -1876,7 +1879,6 @@ fn refused_agent_keys() -> MutexGuard<'static, HashSet<String>> {
 /// A key's entry in [`refused_agent_keys`]. Some agents never sign with SHA-1,
 /// which only old servers ask for, so that refusal is kept apart: other hosts
 /// still get the key.
-#[cfg(unix)]
 fn refusal_entry(key: &PublicKey, hash: Option<HashAlg>) -> String {
     let fingerprint = fingerprint(key);
     if key.algorithm().is_rsa() && hash.is_none() {
@@ -1891,7 +1893,6 @@ fn refusal_entry(key: &PublicKey, hash: Option<HashAlg>) -> String {
 /// the task itself ends within the signing bound.
 ///
 /// Also returns the keys the server turned down, and the RSA hash if it asked.
-#[cfg(unix)]
 async fn agent_login(
     handle: Handle<KnownHostsHandler>,
     user: &str,
@@ -1922,7 +1923,6 @@ async fn agent_login(
     .context("SSH agent login failed")
 }
 
-#[cfg(unix)]
 async fn try_agent_auth(
     handle: &mut Handle<KnownHostsHandler>,
     user: &str,
@@ -2005,12 +2005,39 @@ async fn try_agent_auth(
     Ok(false)
 }
 
+/// The pipe the OpenSSH agent service listens on; ssh-add reaches it by name.
+#[cfg(windows)]
+const AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+
+/// The local agent behind a type-erased stream, so one signer serves the unix
+/// socket, the Windows named pipe and PuTTY Pageant alike.
+type LocalAgent = russh::keys::agent::client::AgentClient<
+    Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin>,
+>;
+
 #[cfg(unix)]
-async fn connect_agent(
-) -> anyhow::Result<russh::keys::agent::client::AgentClient<tokio::net::UnixStream>> {
+async fn connect_agent() -> anyhow::Result<LocalAgent> {
     russh::keys::agent::client::AgentClient::connect_env()
         .await
+        .map(|agent| agent.dynamic())
         .context("connect to SSH agent")
+}
+
+/// On Windows the OpenSSH agent's pipe first — ssh(1) prefers it when both it
+/// and Pageant run — then a running PuTTY Pageant.
+#[cfg(windows)]
+async fn connect_agent() -> anyhow::Result<LocalAgent> {
+    use russh::keys::agent::client::AgentClient;
+    match AgentClient::connect_named_pipe(AGENT_PIPE).await {
+        Ok(agent) => Ok(agent.dynamic()),
+        Err(pipe_error) => {
+            tracing::debug!(error = %pipe_error, "no OpenSSH agent pipe; trying Pageant");
+            AgentClient::connect_pageant()
+                .await
+                .map(|agent| agent.dynamic())
+                .context("connect to SSH agent")
+        }
+    }
 }
 
 /// Signs through the SSH agent without ever leaving russh waiting.
@@ -2020,9 +2047,8 @@ async fn connect_agent(
 /// stalled signature hung the login. Handing the buffer back unchanged makes
 /// russh send nothing and carry on, and [`try_agent_auth`] moves on to the
 /// other methods.
-#[cfg(unix)]
 struct AgentSigner {
-    agent: Option<russh::keys::agent::client::AgentClient<tokio::net::UnixStream>>,
+    agent: Option<LocalAgent>,
     failed: Arc<tokio::sync::Notify>,
     /// The agent did not sign for the current key.
     refused: bool,
@@ -2030,7 +2056,6 @@ struct AgentSigner {
     stalled: Arc<AtomicBool>,
 }
 
-#[cfg(unix)]
 impl russh::Signer for AgentSigner {
     type Error = russh::AgentAuthError;
 

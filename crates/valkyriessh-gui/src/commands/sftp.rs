@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tauri::Manager;
 use tauri::{AppHandle, State};
 use tokio::sync::mpsc;
-use valkyriessh_core::event::CoreEvent;
+use valkyriessh_core::event::{CoreEvent, SessionId, TransferId};
 use valkyriessh_core::ssh::identity;
 use valkyriessh_core::ssh::password::Prompter;
 use valkyriessh_core::ssh::sftp::{
@@ -21,7 +21,7 @@ use crate::bridge;
 use crate::dto::FileEntryDto;
 use crate::dto::TransferQueueItemDto;
 use crate::error::CommandError;
-use crate::state::{GuiState, SessionId};
+use crate::state::GuiState;
 
 /// A tab's dedicated core-event channel buffer. Comfortably absorbs the connect ack
 /// plus a burst of transfer-progress ticks before the forwarder drains them (§3.4).
@@ -85,26 +85,29 @@ fn enqueue_transfer(
     direction: TransferDirection,
     source: String,
     target: String,
-    make_command: fn(
-        valkyriessh_core::event::TransferId,
-    ) -> valkyriessh_core::ssh::sftp::SftpCommand,
+    make_command: impl Fn(TransferId) -> SftpCommand,
 ) -> Result<u64, CommandError> {
     // The core transfer id is allocated first so the queue item can carry it; both the
     // progress events and the final `SftpOpDone` resolve through this mapping.
     let transfer_id = state.next_transfer(session_id);
     let item_id = {
         let mut queue = state.queue.lock().expect("queue lock poisoned");
-        queue.enqueue(session_id, label, direction, source, target)
+        let item_id = queue.enqueue(session_id, label, direction, source, target);
+        // Register the transfer mapping before releasing the queue lock. This prevents
+        // another concurrent enqueue from activating an item before it can be routed.
+        state.register_queue_item(item_id, transfer_id);
+        item_id
     };
-    state.register_queue_item(item_id, transfer_id);
-    // Dispatch if this is the session's active slot; otherwise it stays queued and the
-    // bridge dispatches it when the current item finishes (report → activate_next).
-    let should_send = {
+    // Only the caller that successfully activates an item dispatches it, and it uses
+    // the transfer id belonging to that exact queue item (not necessarily this request).
+    let active = {
         let mut queue = state.queue.lock().expect("queue lock poisoned");
-        queue.activate_next(session_id).is_some()
+        queue.activate_next(session_id)
     };
-    if should_send {
-        state.send_sftp(session_id, make_command(transfer_id));
+    if let Some(active_id) = active {
+        if let Some(active_transfer_id) = state.transfer_for_queue_item(active_id) {
+            state.send_sftp(session_id, make_command(active_transfer_id));
+        }
     }
     Ok(item_id)
 }

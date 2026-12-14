@@ -469,7 +469,11 @@ impl GuiState {
 
     /// Snapshot of every queued/active/finished transfer for the queue UI.
     pub fn transfer_queue_items(&self) -> Vec<QueueItem> {
-        self.queue.lock().expect("queue lock poisoned").items().to_vec()
+        self.queue
+            .lock()
+            .expect("queue lock poisoned")
+            .items()
+            .to_vec()
     }
 
     /// Manually retry a cancelled transfer (issue #12). Returns false for unknown
@@ -480,7 +484,10 @@ impl GuiState {
 
     /// Remove finished transfers from the queue history (issue #12).
     pub fn clear_finished_transfers(&self) {
-        self.queue.lock().expect("queue lock poisoned").clear_finished();
+        self.queue
+            .lock()
+            .expect("queue lock poisoned")
+            .clear_finished();
     }
 
     /// Remember which core transfer id belongs to which queue item (issue #12), so a
@@ -515,7 +522,10 @@ impl GuiState {
     /// Cancel one queue item (user cancel); active items become `Cancelled`, queued
     /// ones are dropped. Returns false for unknown/finished ids.
     pub fn cancel_queue_item(&self, item_id: u64) -> bool {
-        self.queue.lock().expect("queue lock poisoned").cancel(item_id)
+        self.queue
+            .lock()
+            .expect("queue lock poisoned")
+            .cancel(item_id)
     }
 
     /// Report the outcome of a finished transfer back into the queue (issue #12):
@@ -588,7 +598,12 @@ impl GuiState {
         // Cancel this session's queued transfers (issue #12). report() on a cancelled
         // id is a no-op, so the in-flight task can finish without panicking.
         let mut queue = self.queue.lock().expect("queue lock poisoned");
-        let ids: Vec<u64> = queue.items_for_session(session_id).iter().map(|i| i.id).copied().collect();
+        let ids: Vec<u64> = queue
+            .items_for_session(session_id)
+            .iter()
+            .map(|i| i.id)
+            .copied()
+            .collect();
         for id in ids {
             queue.cancel(id);
         }

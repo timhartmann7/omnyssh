@@ -85,7 +85,9 @@ fn enqueue_transfer(
     direction: TransferDirection,
     source: String,
     target: String,
-    make_command: fn(valkyriessh_core::event::TransferId) -> valkyriessh_core::ssh::sftp::SftpCommand,
+    make_command: fn(
+        valkyriessh_core::event::TransferId,
+    ) -> valkyriessh_core::ssh::sftp::SftpCommand,
 ) -> Result<u64, CommandError> {
     // The core transfer id is allocated first so the queue item can carry it; both the
     // progress events and the final `SftpOpDone` resolve through this mapping.
@@ -124,12 +126,10 @@ pub fn sftp_upload(
         TransferDirection::Upload,
         local.clone(),
         remote.clone(),
-        |tid| {
-        SftpCommand::Upload {
+        |tid| SftpCommand::Upload {
             local: local.clone(),
             remote: remote.clone(),
             transfer_id: tid,
-        }
         },
     )?;
     Ok(())
@@ -154,12 +154,10 @@ pub fn sftp_download(
         TransferDirection::Download,
         remote.clone(),
         local.clone(),
-        |tid| {
-        SftpCommand::Download {
+        |tid| SftpCommand::Download {
             remote: remote.clone(),
             local: local.clone(),
             transfer_id: tid,
-        }
         },
     )?;
     Ok(())
@@ -204,7 +202,10 @@ pub fn sftp_queue_retry(state: State<'_, GuiState>, id: u64) -> Result<(), Comma
         });
     }
     // If its session slot is free, dispatch immediately so progress resumes at once.
-    let item = state.transfer_queue_items().into_iter().find(|i| i.id == id);
+    let item = state
+        .transfer_queue_items()
+        .into_iter()
+        .find(|i| i.id == id);
     if let Some(item) = item {
         let active = {
             let mut queue = state.queue.lock().expect("queue lock poisoned");
@@ -254,12 +255,10 @@ pub fn sftp_upload_dir(
         TransferDirection::Upload,
         local.clone(),
         remote.clone(),
-        |tid| {
-        SftpCommand::UploadDir {
+        |tid| SftpCommand::UploadDir {
             local: local.clone(),
             remote: remote.clone(),
             transfer_id: tid,
-        }
         },
     )?;
     Ok(())
@@ -280,12 +279,10 @@ pub fn sftp_download_dir(
         TransferDirection::Download,
         remote.clone(),
         local.clone(),
-        |tid| {
-        SftpCommand::DownloadDir {
+        |tid| SftpCommand::DownloadDir {
             remote: remote.clone(),
             local: local.clone(),
             transfer_id: tid,
-        }
         },
     )?;
     Ok(())

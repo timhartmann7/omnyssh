@@ -410,7 +410,10 @@ fn map_sftp_event(session_id: SessionId, event: CoreEvent) -> Option<SftpOutboun
                 entries: entries.iter().map(FileEntryDto::from).collect(),
             })
         }
-        CoreEvent::SftpOpDone { result, transfer_id } => {
+        CoreEvent::SftpOpDone {
+            result,
+            transfer_id,
+        } => {
             let (ok, error) = match result {
                 Ok(()) => (true, None),
                 Err(message) => (false, Some(message)),
@@ -513,7 +516,11 @@ pub async fn forward_sftp_events(
         };
         // Report queued-transfer outcomes back into the global queue (issue #12). The
         // mapping is transfer id -> queue item id; unknown ids (plain deletes) are no-ops.
-        if let CoreEvent::SftpOpDone { result, transfer_id: Some(tid) } = &event {
+        if let CoreEvent::SftpOpDone {
+            result,
+            transfer_id: Some(tid),
+        } = &event
+        {
             let state = app.state::<GuiState>();
             if let Some(item_id) = state.queue_item_for_transfer(*tid) {
                 state.report_queue_item(item_id, result.as_ref().map_err(|e| e.clone()));
@@ -707,8 +714,14 @@ mod tests {
 
     #[test]
     fn op_done_flattens_ok_and_error() {
-        match map_sftp_event(1, CoreEvent::SftpOpDone { result: Ok(()), transfer_id: None })
-            .unwrap()
+        match map_sftp_event(
+            1,
+            CoreEvent::SftpOpDone {
+                result: Ok(()),
+                transfer_id: None,
+            },
+        )
+        .unwrap()
         {
             SftpOutbound::OpDone(e) => {
                 assert!(e.ok);

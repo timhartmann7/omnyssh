@@ -156,7 +156,11 @@ impl TransferQueue {
     /// has nothing pending. The manager runs one transfer per session at a time, so
     /// activation is scoped to the session.
     pub fn activate_next(&mut self, session_id: u64) -> Option<u64> {
-        if self.items.iter().any(|i| i.session_id == session_id && i.state == TransferState::Active) {
+        if self
+            .items
+            .iter()
+            .any(|i| i.session_id == session_id && i.state == TransferState::Active)
+        {
             return None;
         }
         let item = self
@@ -236,12 +240,16 @@ impl TransferQueue {
 
     /// Remove finished items (`Done`/`Cancelled`) from history.
     pub fn clear_finished(&mut self) {
-        self.items.retain(|i| !matches!(i.state, TransferState::Done | TransferState::Cancelled));
+        self.items
+            .retain(|i| !matches!(i.state, TransferState::Done | TransferState::Cancelled));
     }
 
     /// True when no item is queued or awaiting retry (finished items may remain).
     pub fn is_idle(&self) -> bool {
-        !self.items.iter().any(|i| i.is_pending() || i.state == TransferState::Active)
+        !self
+            .items
+            .iter()
+            .any(|i| i.is_pending() || i.state == TransferState::Active)
     }
 
     /// Number of items still needing dispatch.
@@ -256,16 +264,40 @@ mod tests {
 
     fn queue_with_two() -> TransferQueue {
         let mut q = TransferQueue::new();
-        q.enqueue(1, "download a".into(), TransferDirection::Download, "/remote/a.txt".into(), "/local/a.txt".into());
-        q.enqueue(1, "upload b".into(), TransferDirection::Upload, "/local/b.txt".into(), "/remote/b.txt".into());
+        q.enqueue(
+            1,
+            "download a".into(),
+            TransferDirection::Download,
+            "/remote/a.txt".into(),
+            "/local/a.txt".into(),
+        );
+        q.enqueue(
+            1,
+            "upload b".into(),
+            TransferDirection::Upload,
+            "/local/b.txt".into(),
+            "/remote/b.txt".into(),
+        );
         q
     }
 
     #[test]
     fn enqueue_assigns_monotonic_ids() {
         let mut q = TransferQueue::new();
-        let a = q.enqueue(1, "dl1".into(), TransferDirection::Download, "r1".into(), "l1".into());
-        let b = q.enqueue(1, "ul2".into(), TransferDirection::Upload, "r2".into(), "l2".into());
+        let a = q.enqueue(
+            1,
+            "dl1".into(),
+            TransferDirection::Download,
+            "r1".into(),
+            "l1".into(),
+        );
+        let b = q.enqueue(
+            1,
+            "ul2".into(),
+            TransferDirection::Upload,
+            "r2".into(),
+            "l2".into(),
+        );
         assert_eq!(a, 0);
         assert_eq!(b, 1);
         assert_eq!(q.items().len(), 2);
@@ -301,13 +333,28 @@ mod tests {
     #[test]
     fn activation_is_scoped_per_session() {
         let mut q = TransferQueue::new();
-        q.enqueue(1, "dl".into(), TransferDirection::Download, "r".into(), "l".into());
-        q.enqueue(2, "dl2".into(), TransferDirection::Download, "r2".into(), "l2".into());
+        q.enqueue(
+            1,
+            "dl".into(),
+            TransferDirection::Download,
+            "r".into(),
+            "l".into(),
+        );
+        q.enqueue(
+            2,
+            "dl2".into(),
+            TransferDirection::Download,
+            "r2".into(),
+            "l2".into(),
+        );
         // Session 1 activates its item; session 2 can activate independently.
         assert_eq!(q.activate_next(1), Some(0));
         assert_eq!(q.activate_next(2), Some(1));
         assert_eq!(
-            q.items().iter().filter(|i| i.state == TransferState::Active).count(),
+            q.items()
+                .iter()
+                .filter(|i| i.state == TransferState::Active)
+                .count(),
             2
         );
     }
@@ -315,11 +362,20 @@ mod tests {
     #[test]
     fn failure_retries_until_budget_exhausted() {
         let mut q = TransferQueue::new();
-        q.enqueue(1, "dl".into(), TransferDirection::Download, "r".into(), "l".into());
+        q.enqueue(
+            1,
+            "dl".into(),
+            TransferDirection::Download,
+            "r".into(),
+            "l".into(),
+        );
         let id = q.activate_next(1).unwrap();
         // report() returns the outcome state; a failed item with retries left stays
         // pending (Failed) until activate_next re-dispatches it.
-        assert_eq!(q.report(id, Err("network blip".into())), TransferState::Failed);
+        assert_eq!(
+            q.report(id, Err("network blip".into())),
+            TransferState::Failed
+        );
         assert_eq!(q.items()[0].attempt, 1);
         assert_eq!(q.items()[0].state, TransferState::Failed);
         assert_eq!(q.activate_next(1), Some(id));
@@ -367,7 +423,13 @@ mod tests {
     fn idle_when_nothing_pending() {
         let mut q = TransferQueue::new();
         assert!(q.is_idle());
-        q.enqueue(1, "dl".into(), TransferDirection::Download, "r".into(), "l".into());
+        q.enqueue(
+            1,
+            "dl".into(),
+            TransferDirection::Download,
+            "r".into(),
+            "l".into(),
+        );
         assert!(!q.is_idle());
         let id = q.activate_next(1).unwrap();
         assert!(!q.is_idle()); // active counts as busy
@@ -389,7 +451,13 @@ mod tests {
     #[test]
     fn retry_resets_budget_for_cancelled_item() {
         let mut q = TransferQueue::new();
-        q.enqueue(1, "dl".into(), TransferDirection::Download, "r".into(), "l".into());
+        q.enqueue(
+            1,
+            "dl".into(),
+            TransferDirection::Download,
+            "r".into(),
+            "l".into(),
+        );
         let id = q.activate_next(1).unwrap();
         // Exhaust the budget: fail, re-dispatch, fail, re-dispatch, fail → cancelled.
         assert_eq!(q.report(id, Err("1".into())), TransferState::Failed);
@@ -416,8 +484,20 @@ mod tests {
     #[test]
     fn items_for_session_filters_by_owner() {
         let mut q = TransferQueue::new();
-        q.enqueue(1, "a".into(), TransferDirection::Download, "r".into(), "l".into());
-        q.enqueue(2, "b".into(), TransferDirection::Upload, "r".into(), "l".into());
+        q.enqueue(
+            1,
+            "a".into(),
+            TransferDirection::Download,
+            "r".into(),
+            "l".into(),
+        );
+        q.enqueue(
+            2,
+            "b".into(),
+            TransferDirection::Upload,
+            "r".into(),
+            "l".into(),
+        );
         let for_two = q.items_for_session(2);
         assert_eq!(for_two.len(), 1);
         assert_eq!(for_two[0].id, 1);

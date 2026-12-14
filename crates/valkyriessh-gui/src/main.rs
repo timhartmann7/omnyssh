@@ -25,8 +25,8 @@ use commands::sftp::{
     local_read_file, local_rename, local_write_file, preview_local_file, sftp_cancel,
     sftp_cancel_transfer, sftp_close, sftp_delete, sftp_download, sftp_download_dir, sftp_list,
     sftp_local_file_hash, sftp_mkdir, sftp_open, sftp_open_external_editor,
-    sftp_prepare_external_edit, sftp_preview, sftp_read_file, sftp_remove_temp_file, sftp_rename,
-    sftp_queue_clear, sftp_queue_list, sftp_queue_retry, sftp_upload, sftp_upload_dir,
+    sftp_prepare_external_edit, sftp_preview, sftp_queue_clear, sftp_queue_list, sftp_queue_retry,
+    sftp_read_file, sftp_remove_temp_file, sftp_rename, sftp_upload, sftp_upload_dir,
     sftp_write_file,
 };
 use commands::snippets::{delete_snippet, execute_snippet, list_snippets, save_snippet};

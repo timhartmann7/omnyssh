@@ -1548,8 +1548,7 @@ async fn refused_before(path: &str, turned_down: &[PublicKey]) -> bool {
         // file-loaded key does not (russh 0.65).
         .is_some_and(|key| {
             let fp = fingerprint(&key);
-            !key.algorithm().is_rsa()
-                && turned_down.iter().any(|k| fingerprint(k) == fp)
+            !key.algorithm().is_rsa() && turned_down.iter().any(|k| fingerprint(k) == fp)
         })
 }
 

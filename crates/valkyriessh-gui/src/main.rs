@@ -20,6 +20,10 @@ use commands::auth::{answer_host_key, answer_password, unlock_identity};
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
 use commands::hosts::{delete_host, list_hosts, refresh_metrics, reload_hosts, save_host};
 use commands::keysetup::start_key_setup;
+use commands::ops::{
+    container_action, container_logs, fetch_systemd_journal, list_containers, list_systemd_units,
+    sftp_plan_sync, systemd_unit_action,
+};
 use commands::sftp::{
     list_local_dir, list_local_roots, local_delete, local_mkdir, local_prepare_external_edit,
     local_read_file, local_rename, local_write_file, preview_local_file, sftp_cancel,
@@ -164,6 +168,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             save_update_config,
             load_general_config,
             save_general_config,
+            list_containers,
+            container_action,
+            container_logs,
+            list_systemd_units,
+            systemd_unit_action,
+            fetch_systemd_journal,
+            sftp_plan_sync,
         ])
         .events(collect_events![
             events::HostsLoaded,

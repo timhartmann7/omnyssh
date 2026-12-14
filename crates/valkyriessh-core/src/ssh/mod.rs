@@ -4,6 +4,7 @@
 /// multi-session terminal emulator and local port forwarding, plus Smart Server
 /// Context with service discovery and Auto SSH Key Setup for secure authentication.
 pub mod client;
+pub mod containers;
 pub mod discovery;
 pub mod host_key;
 pub mod identity;
@@ -18,5 +19,7 @@ pub mod pty;
 pub mod services;
 pub mod session;
 pub mod sftp;
+pub mod sftp_sync;
+pub mod systemd;
 pub mod transfer_queue;
 pub mod tunnel;

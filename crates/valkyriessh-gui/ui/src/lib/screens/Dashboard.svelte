@@ -46,6 +46,8 @@
   import Sparkline from '#lib/components/Sparkline.svelte';
   import { metricHistory } from '#lib/stores/metrics';
   import MetricHistoryModal from './MetricHistoryModal.svelte';
+  import ContainerManagerModal from './ContainerManagerModal.svelte';
+  import SystemdManagerModal from './SystemdManagerModal.svelte';
   import type { Status } from '#lib/theme';
   import {
     metricThresholds,
@@ -75,7 +77,9 @@
     | { kind: 'delete'; host: HostDto }
     | { kind: 'keySetup'; host: HostDto; rerun: boolean }
     | { kind: 'thresholds'; host: HostDto }
-    | { kind: 'history'; host: HostDto };
+    | { kind: 'history'; host: HostDto }
+    | { kind: 'containers'; host: HostDto }
+    | { kind: 'systemd'; host: HostDto };
 
   let dialog = $state<Dialog | null>(null);
   let thresholdDraft = $state<Record<MetricKey, MetricThresholdRule>>({
@@ -779,6 +783,24 @@
             <button
               type="button"
               class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title="Containers (Docker/Podman) on {card.host.name}"
+              aria-label="Containers on {card.host.name}"
+              onclick={() => (dialog = { kind: 'containers', host: card.host })}
+            >
+              <Icon name="terminal" size={13} />
+            </button>
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title="systemd services & journals on {card.host.name}"
+              aria-label="systemd services on {card.host.name}"
+              onclick={() => (dialog = { kind: 'systemd', host: card.host })}
+            >
+              <Icon name="play" size={13} />
+            </button>
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
               title="Metric history & alerts for {card.host.name}"
               aria-label="Metric history & alerts for {card.host.name}"
               onclick={() => (dialog = { kind: 'history', host: card.host })}
@@ -1052,6 +1074,10 @@
   </Modal>
 {:else if dialog?.kind === 'history'}
   <MetricHistoryModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
+{:else if dialog?.kind === 'containers'}
+  <ContainerManagerModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
+{:else if dialog?.kind === 'systemd'}
+  <SystemdManagerModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
 {:else if dialog?.kind === 'delete'}
   {@const host = dialog.host}
   <Modal label="Delete host" onClose={() => (dialog = null)}>

@@ -58,6 +58,7 @@
   } from '#lib/ipc/commands';
 
   import FileEditor from './FileEditor.svelte';
+  import SftpSyncModal from './SftpSyncModal.svelte';
   import { fileEditors } from '#lib/stores/fileEditor';
   import { generalConfigStore } from '#lib/stores/generalConfig';
 
@@ -101,6 +102,7 @@
   } | null>(null);
 
   let editorOpen = $state(false);
+  let syncOpen = $state(false);
   let split = $state(100); // Browser starts full width
   let draggingSplit = $state(false);
   type RightPaneMode = 'preview' | 'editor';
@@ -1073,6 +1075,34 @@ async function uploadExternalEdit(): Promise<void> {
 
 
 
+  function runSyncPlan(direction: 'localToRemote' | 'remoteToLocal', relativePaths: string[]): void {
+    const id = backendId;
+    if (id == null || !view || relativePaths.length === 0) return;
+    const localDir = view.local.path;
+    const remoteDir = view.remote.path;
+    if (direction === 'localToRemote') {
+      enqueue(
+        relativePaths.map((rel) => () => {
+          sftp.pushOp(id, { kind: 'upload', name: rel, refresh: 'remote' });
+          void sftpUpload(id, joinLocal(localDir, rel), joinRemote(remoteDir, rel)).catch(
+            onDispatchError(id)
+          );
+        }),
+        true
+      );
+    } else {
+      enqueue(
+        relativePaths.map((rel) => () => {
+          sftp.pushOp(id, { kind: 'download', name: rel, refresh: 'local' });
+          void sftpDownload(id, joinLocal(localDir, rel), joinRemote(remoteDir, rel)).catch(
+            onDispatchError(id)
+          );
+        }),
+        true
+      );
+    }
+  }
+
   function transferPercent(bytesDone: number, bytesTotal: number): number {
   return bytesTotal > 0
     ? Math.min(100, Math.round((bytesDone / bytesTotal) * 100))
@@ -1163,6 +1193,15 @@ async function uploadExternalEdit(): Promise<void> {
           onDragStart={(entry, e) => startPress('local', entry, e)}
         >
           {#snippet toolbar()}
+            <button
+              type="button"
+              class={toolBtn}
+              title="Compare local & remote directories and preview one-way sync"
+              disabled={!view.local.path || !view.remote.path}
+              onclick={() => (syncOpen = true)}
+            >
+              Sync
+            </button>
             {#if roots.length > 1}
               <Select
                 bind:value={selectedDrive}
@@ -1869,4 +1908,15 @@ async function uploadExternalEdit(): Promise<void> {
       </div>
     </div>
   </div>
+{/if}
+
+{#if syncOpen && view}
+  <SftpSyncModal
+    localPath={view.local.path}
+    remotePath={view.remote.path}
+    localEntries={view.local.entries}
+    remoteEntries={view.remote.entries}
+    onExecuteSync={runSyncPlan}
+    onClose={() => (syncOpen = false)}
+  />
 {/if}

@@ -5,11 +5,15 @@ import type { Channel } from "@tauri-apps/api/core";
 import { invoke } from "@tauri-apps/api/core";
 import { commands } from "#lib/bindings";
 import type {
+  ContainerListDto,
   FileEntryDto,
   GeneralConfigDto,
   HostDto,
   HostInputDto,
   SnippetDto,
+  SyncFileInputDto,
+  SyncPlanDto,
+  SystemdListDto,
   TerminalBytes,
   TraySupportDto,
   UpdateConfigDto,
@@ -450,4 +454,84 @@ export async function saveGeneralConfig(
   const res = await commands.saveGeneralConfig(config);
 
   if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Detect Docker/Podman and list containers on `hostName` (issue 9). */
+export async function listContainers(hostName: string): Promise<ContainerListDto> {
+  const res = await commands.listContainers(hostName);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Start, stop, or restart a container on `hostName` (issue 9). */
+export async function containerAction(
+  hostName: string,
+  runtime: string,
+  containerId: string,
+  action: "start" | "stop" | "restart",
+): Promise<string> {
+  const res = await commands.containerAction(hostName, runtime, containerId, action);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Fetch bounded recent logs for a container on `hostName` (issue 9). */
+export async function containerLogs(
+  hostName: string,
+  runtime: string,
+  containerId: string,
+  tail = 200,
+): Promise<string> {
+  const res = await commands.containerLogs(hostName, runtime, containerId, tail);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** List systemd service units on `hostName` (issue 10). */
+export async function listSystemdUnits(hostName: string): Promise<SystemdListDto> {
+  const res = await commands.listSystemdUnits(hostName);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Run a systemctl action on a unit (issue 10). */
+export async function systemdUnitAction(
+  hostName: string,
+  unitName: string,
+  action: "start" | "stop" | "restart" | "enable" | "disable",
+): Promise<string> {
+  const res = await commands.systemdUnitAction(hostName, unitName, action);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Fetch bounded journalctl entries for a systemd unit (issue 10). */
+export async function fetchSystemdJournal(
+  hostName: string,
+  unitName: string,
+  lines = 200,
+  priority: string | null = null,
+): Promise<string> {
+  const res = await commands.fetchSystemdJournal(hostName, unitName, lines, priority);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Build an immutable dry-run SFTP one-way directory sync plan (issue 11). */
+export async function sftpPlanSync(
+  direction: "localToRemote" | "remoteToLocal",
+  localRoot: string,
+  remoteRoot: string,
+  localFiles: SyncFileInputDto[],
+  remoteFiles: SyncFileInputDto[],
+): Promise<SyncPlanDto> {
+  const res = await commands.sftpPlanSync(
+    direction,
+    localRoot,
+    remoteRoot,
+    localFiles,
+    remoteFiles,
+  );
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
 }

@@ -725,6 +725,62 @@ async saveGeneralConfig(config: GeneralConfigDto) : Promise<Result<null, Command
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async listContainers(hostName: string) : Promise<Result<ContainerListDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_containers", { hostName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async containerAction(hostName: string, runtime: string, containerId: string, action: string) : Promise<Result<string, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("container_action", { hostName, runtime, containerId, action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async containerLogs(hostName: string, runtime: string, containerId: string, tail: number) : Promise<Result<string, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("container_logs", { hostName, runtime, containerId, tail }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listSystemdUnits(hostName: string) : Promise<Result<SystemdListDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_systemd_units", { hostName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async systemdUnitAction(hostName: string, unitName: string, action: string) : Promise<Result<string, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("systemd_unit_action", { hostName, unitName, action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async fetchSystemdJournal(hostName: string, unitName: string, lines: number, priority: string | null) : Promise<Result<string, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("fetch_systemd_journal", { hostName, unitName, lines, priority }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sftpPlanSync(direction: string, localRoot: string, remoteRoot: string, localFiles: SyncFileInputDto[], remoteFiles: SyncFileInputDto[]) : Promise<Result<SyncPlanDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_plan_sync", { direction, localRoot, remoteRoot, localFiles, remoteFiles }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -799,6 +855,8 @@ export type CommandError = { message: string }
  * frontend consumes a discriminated union keyed on `kind`.
  */
 export type ConnectionStatusDto = { kind: "unknown" } | { kind: "connecting" } | { kind: "connected" } | { kind: "failed"; message: string }
+export type ContainerInfoDto = { id: string; name: string; image: string; state: string; status: string; ports: string }
+export type ContainerListDto = { runtime: string; containers: ContainerInfoDto[] }
 /**
  * A background error surfaced to the user.
  */
@@ -997,6 +1055,11 @@ export type SnippetResult = { hostName: string; snippetName: string; ok: boolean
  * names are lowercase (`global`, `host`).
  */
 export type SnippetScopeDto = "global" | "host"
+export type SyncEntryDto = { relativePath: string; kind: string; sourceSize: number | null; targetSize: number | null; sourceMtime: number | null; targetMtime: number | null }
+export type SyncFileInputDto = { relativePath: string; size: number; mtime?: number | null }
+export type SyncPlanDto = { direction: string; localRoot: string; remoteRoot: string; entries: SyncEntryDto[]; newCount: number; changedCount: number; unchangedCount: number; targetOnlyCount: number }
+export type SystemdListDto = { available: boolean; units: SystemdUnitDto[] }
+export type SystemdUnitDto = { name: string; loadState: string; activeState: string; subState: string; description: string }
 /**
  * Raw PTY output bytes for a terminal session's per-session `Channel` (tech-gui.md
  * §3.3/§3.6). Deliberately **not** `Serialize`: that dodges the blanket

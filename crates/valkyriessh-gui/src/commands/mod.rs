@@ -5,6 +5,7 @@ pub mod auth;
 pub mod clipboard;
 pub mod hosts;
 pub mod keysetup;
+pub mod ops;
 pub mod sftp;
 pub mod snippets;
 pub mod terminal;

@@ -216,18 +216,19 @@ test('select all picks the visible hosts and skips read-only ones (#137)', async
   await page.getByRole('button', { name: 'Run uptime' }).click();
   const runner = page.getByRole('dialog', { name: 'Run snippet' });
 
-  await runner.getByRole('button', { name: 'Select all' }).click();
+  // exact: "Select all" would also match "Deselect all" (strict-mode violation).
+  await runner.getByRole('button', { name: 'Select all', exact: true }).click();
 
   // ci-1 is read-only: Select all must not offer it (it would block the run).
   await expect(runner.getByRole('checkbox', { name: 'web-1' })).toHaveAttribute('aria-checked', 'true');
   await expect(runner.getByRole('checkbox', { name: 'ci-1' })).toHaveAttribute('aria-checked', 'false');
   // prod-eu-1 IS selectable, but the production confirm gate stays authoritative.
   await expect(runner.getByRole('checkbox', { name: 'prod-eu-1' })).toHaveAttribute('aria-checked', 'true');
-  await expect(runner.getByText('Run on 4 of 5')).toBeVisible();
-  await expect(runner.getByRole('button', { name: /Run on 4 hosts/ })).toBeDisabled();
+  await expect(runner.getByText('Run on 5 of 6')).toBeVisible();
+  await expect(runner.getByRole('button', { name: /Run on 5 hosts/ })).toBeDisabled();
   // Confirming production unlocks the run without touching read-only semantics.
   await runner.getByLabel(/I confirm running/).check();
-  await expect(runner.getByRole('button', { name: /Run on 4 hosts/ })).toBeEnabled();
+  await expect(runner.getByRole('button', { name: /Run on 5 hosts/ })).toBeEnabled();
 });
 
 test('deselect all clears the selection including filtered-out hosts (#137)', async ({ page }) => {
@@ -235,14 +236,15 @@ test('deselect all clears the selection including filtered-out hosts (#137)', as
   await page.getByRole('button', { name: 'Run uptime' }).click();
   const runner = page.getByRole('dialog', { name: 'Run snippet' });
 
-  await runner.getByRole('button', { name: 'Select all' }).click();
-  await expect(runner.getByText('Run on 4 of 5')).toBeVisible();
+  // exact: "Select all" would also match "Deselect all" (strict-mode violation).
+  await runner.getByRole('button', { name: 'Select all', exact: true }).click();
+  await expect(runner.getByText('Run on 5 of 6')).toBeVisible();
 
   // Filter to one host, then deselect all: hosts hidden by the filter are cleared too.
   await runner.getByLabel('Filter hosts').fill('web');
   await expect(runner.getByRole('checkbox', { name: 'db-1' })).toHaveCount(0);
   await runner.getByRole('button', { name: 'Deselect all' }).click();
-  await expect(runner.getByText('Run on 0 of 5')).toBeVisible();
+  await expect(runner.getByText('Run on 0 of 6')).toBeVisible();
 });
 
 test('search filters the host list case-insensitively (#137)', async ({ page }) => {

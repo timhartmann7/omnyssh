@@ -870,7 +870,7 @@ fn agent_running() -> bool {
     tokio::net::windows::named_pipe::ClientOptions::new()
         .open(AGENT_PIPE)
         .is_ok()
-        || pageant::is_pageant_running()
+        || pageant::wmmessage::is_pageant_running()
 }
 
 /// Both entry points share it, so every native SSH path honors the same keys,

@@ -430,20 +430,48 @@ pub async fn local_rename(from: String, to: String) -> Result<(), CommandError> 
 #[tauri::command]
 #[specta::specta]
 pub async fn local_delete(path: String) -> Result<(), CommandError> {
-    let meta = tokio::fs::metadata(&path).await.map_err(|e| CommandError {
+    remove_local_entry(&path).await.map_err(|e| CommandError {
         message: e.to_string(),
-    })?;
+    })
+}
+
+/// Removal decision for [`local_delete`], split out so the symlink semantics are
+/// unit-testable without a Tauri runtime. Symlinks are inspected with
+/// `symlink_metadata` (same approach as the core SFTP post-open guard) so the
+/// link itself is removed and its target is never traversed (#39).
+async fn remove_local_entry(path: &str) -> std::io::Result<()> {
+    let meta = tokio::fs::symlink_metadata(path).await?;
+
+    if meta.is_symlink() {
+        return remove_local_symlink(path).await;
+    }
 
     if meta.is_dir() {
-        tokio::fs::remove_dir(path).await.map_err(|e| CommandError {
-            message: e.to_string(),
-        })
+        tokio::fs::remove_dir(path).await
     } else {
-        tokio::fs::remove_file(path)
-            .await
-            .map_err(|e| CommandError {
-                message: e.to_string(),
-            })
+        tokio::fs::remove_file(path).await
+    }
+}
+
+/// Unix: `unlink(2)` removes the symlink itself regardless of what it points to
+/// (or whether the target exists), so `remove_file` is always correct here.
+#[cfg(unix)]
+async fn remove_local_symlink(path: &str) -> std::io::Result<()> {
+    tokio::fs::remove_file(path).await
+}
+
+/// Windows: directory symlinks and junctions are removed with `RemoveDirectory`,
+/// which detaches the link without touching the target. File symlinks (and any
+/// case where `remove_dir` refuses) fall back to `DeleteFile`; if both attempts
+/// fail, the original `remove_dir` error is reported.
+#[cfg(windows)]
+async fn remove_local_symlink(path: &str) -> std::io::Result<()> {
+    match tokio::fs::remove_dir(path).await {
+        Ok(()) => Ok(()),
+        Err(dir_err) => match tokio::fs::remove_file(path).await {
+            Ok(()) => Ok(()),
+            Err(_) => Err(dir_err),
+        },
     }
 }
 
@@ -719,5 +747,124 @@ pub async fn sftp_remove_temp_file(path: String) -> Result<(), CommandError> {
         Err(e) => Err(CommandError {
             message: e.to_string(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_local_entry;
+    use std::path::{Path, PathBuf};
+
+    /// Unique scratch directory under the system temp dir (no tempfile dep).
+    fn scratch_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "valkyruessh-local-delete-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remove_local_entry_unlinks_symlinks_without_touching_targets() {
+        let dir = scratch_dir("unix");
+        let target_file = dir.join("target-file.txt");
+        std::fs::write(&target_file, b"payload").expect("write target file");
+        let target_dir = dir.join("target-dir");
+        std::fs::create_dir(&target_dir).expect("create target dir");
+        // Non-empty so a traversal into the target could never "succeed" quietly.
+        std::fs::write(target_dir.join("inner.txt"), b"inner").expect("write inner file");
+
+        let link_file = dir.join("link-to-file");
+        let link_dir = dir.join("link-to-dir");
+        std::os::unix::fs::symlink(&target_file, &link_file).expect("symlink file");
+        std::os::unix::fs::symlink(&target_dir, &link_dir).expect("symlink dir");
+
+        remove_local_entry(link_file.to_str().unwrap())
+            .await
+            .expect("delete file symlink");
+        remove_local_entry(link_dir.to_str().unwrap())
+            .await
+            .expect("delete dir symlink");
+
+        // Both links gone (symlink_metadata: NotFound — the link itself is gone).
+        assert!(std::fs::symlink_metadata(&link_file).is_err());
+        assert!(std::fs::symlink_metadata(&link_dir).is_err());
+        // Targets untouched.
+        assert_eq!(
+            std::fs::read(&target_file).expect("target file readable"),
+            b"payload"
+        );
+        assert!(target_dir.is_dir());
+        assert!(target_dir.join("inner.txt").is_file());
+
+        cleanup(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remove_local_entry_still_removes_plain_files_and_dirs() {
+        let dir = scratch_dir("plain");
+        let file = dir.join("file.txt");
+        std::fs::write(&file, b"payload").expect("write file");
+        let sub = dir.join("subdir");
+        std::fs::create_dir(&sub).expect("create subdir");
+
+        remove_local_entry(file.to_str().unwrap())
+            .await
+            .expect("delete plain file");
+        remove_local_entry(sub.to_str().unwrap())
+            .await
+            .expect("delete plain dir");
+
+        assert!(std::fs::symlink_metadata(&file).is_err());
+        assert!(std::fs::symlink_metadata(&sub).is_err());
+
+        cleanup(&dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn remove_local_entry_unlinks_symlinks_without_touching_targets() {
+        let dir = scratch_dir("windows");
+        let target_file = dir.join("target-file.txt");
+        std::fs::write(&target_file, b"payload").expect("write target file");
+        let target_dir = dir.join("target-dir");
+        std::fs::create_dir(&target_dir).expect("create target dir");
+
+        let link_file = dir.join("link-to-file");
+        let link_dir = dir.join("link-to-dir");
+        std::os::windows::fs::symlink_file(&target_file, &link_file)
+            .expect("file symlink (needs SeCreateSymbolicLink or dev mode)");
+        std::os::windows::fs::symlink_dir(&target_dir, &link_dir)
+            .expect("dir symlink (needs SeCreateSymbolicLink or dev mode)");
+
+        // Windows semantics: dir symlinks are removed via remove_dir first;
+        // remove_local_entry falls back to remove_file for file symlinks.
+        remove_local_entry(link_file.to_str().unwrap())
+            .await
+            .expect("delete file symlink");
+        remove_local_entry(link_dir.to_str().unwrap())
+            .await
+            .expect("delete dir symlink");
+
+        assert!(std::fs::symlink_metadata(&link_file).is_err());
+        assert!(std::fs::symlink_metadata(&link_dir).is_err());
+        assert_eq!(
+            std::fs::read(&target_file).expect("target file readable"),
+            b"payload"
+        );
+        assert!(target_dir.is_dir());
+
+        cleanup(&dir);
     }
 }

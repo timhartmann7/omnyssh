@@ -726,6 +726,29 @@ async saveGeneralConfig(config: GeneralConfigDto) : Promise<Result<null, Command
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Read the confirmation preferences (issue 141) from the shared config.
+ */
+async loadConfirmationsConfig() : Promise<Result<ConfirmationsConfigDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("load_confirmations_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Persist the confirmation preferences to the shared config's `[confirmations]`
+ * section (issue 141). Writes off the async worker — parse + atomic write are blocking.
+ */
+async saveConfirmationsConfig(config: ConfirmationsConfigDto) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_confirmations_config", { config }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listContainers(hostName: string) : Promise<Result<ContainerListDto, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_containers", { hostName }) };
@@ -850,6 +873,11 @@ updateAvailable: "update-available"
 /** user-defined types **/
 
 export type CommandError = { message: string }
+/**
+ * Confirmation preferences (issue 141), mirrors core `ConfirmationsConfig`. Outbound
+ * for the settings screen, inbound for `save_confirmations_config`.
+ */
+export type ConfirmationsConfigDto = { confirmCloseTab: boolean }
 /**
  * Live connection state for a host (tech-gui.md §4.1). Internally tagged so the
  * frontend consumes a discriminated union keyed on `kind`.

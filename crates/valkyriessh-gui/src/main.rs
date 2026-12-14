@@ -40,8 +40,8 @@ use commands::terminal::{
 use commands::tray::set_tray_behavior;
 use commands::tunnels::{tunnel_start, tunnel_stop};
 use commands::update::{
-    check_update, install_update, load_general_config, load_update_config, save_general_config,
-    save_update_config,
+    check_update, install_update, load_confirmations_config, load_general_config,
+    load_update_config, save_confirmations_config, save_general_config, save_update_config,
 };
 
 use state::GuiState;
@@ -168,6 +168,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             save_update_config,
             load_general_config,
             save_general_config,
+            load_confirmations_config,
+            save_confirmations_config,
             list_containers,
             container_action,
             container_logs,

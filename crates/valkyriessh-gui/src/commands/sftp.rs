@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tauri::Manager;
 use tauri::{AppHandle, State};
 use tokio::sync::mpsc;
-use valkyriessh_core::event::{CoreEvent, TransferId};
+use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::ssh::identity;
 use valkyriessh_core::ssh::password::Prompter;
 use valkyriessh_core::ssh::sftp::{

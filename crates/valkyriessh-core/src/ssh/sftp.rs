@@ -205,11 +205,11 @@ impl SftpManager {
     }
 
     /// Enqueues a command (fire-and-forget). Silently drops if the task exited.
-    pub fn send(&self, cmd: SftpCommand) {
+    pub fn send(&self, cmd: SftpCommand) -> bool {
         let cmd = match cmd {
             SftpCommand::CancelTransfer { transfer_id } => {
                 self.cancels.cancel_transfer(transfer_id);
-                return;
+                return true;
             }
             other => other,
         };
@@ -229,7 +229,9 @@ impl SftpManager {
             if let Some(id) = transfer_id {
                 self.cancels.finish_transfer(id);
             }
+            return false;
         }
+        true
     }
 
     /// Cancels every transfer sent so far. The running one stops at its next step and
@@ -471,7 +473,12 @@ async fn sftp_task_loop(
                     .await
                     .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: Some(transfer_id),
+                    })
+                    .await;
             }
 
             SftpCommand::Upload {
@@ -483,7 +490,12 @@ async fn sftp_task_loop(
                     .await
                     .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: Some(transfer_id),
+                    })
+                    .await;
             }
 
             SftpCommand::DownloadDir {
@@ -495,7 +507,12 @@ async fn sftp_task_loop(
                     .await
                     .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: Some(transfer_id),
+                    })
+                    .await;
             }
 
             SftpCommand::UploadDir {
@@ -507,7 +524,12 @@ async fn sftp_task_loop(
                     .await
                     .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: Some(transfer_id),
+                    })
+                    .await;
             }
 
             SftpCommand::CancelTransfer { .. } => {}
@@ -516,7 +538,12 @@ async fn sftp_task_loop(
                 let result = delete_recursive(&sftp, &path, 0)
                     .await
                     .map_err(|e| format!("{e:#}"));
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: None,
+                    })
+                    .await;
             }
 
             SftpCommand::DeleteWithProgress { path, transfer_id } => {
@@ -538,17 +565,32 @@ async fn sftp_task_loop(
                     .await
                     .map_err(|e| format!("{e:#}"));
                 cancels.finish_transfer(transfer_id);
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: Some(transfer_id),
+                    })
+                    .await;
             }
 
             SftpCommand::MkDir(path) => {
                 let result = sftp.create_dir(&path).await.map_err(|e| e.to_string());
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: None,
+                    })
+                    .await;
             }
 
             SftpCommand::Rename { from, to } => {
                 let result = sftp.rename(&from, &to).await.map_err(|e| e.to_string());
-                let _ = event_tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = event_tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: None,
+                    })
+                    .await;
             }
 
             SftpCommand::ReadPreview(path) => {

@@ -280,6 +280,36 @@ async sftpCancelTransfer(sessionId: number, transferId: number) : Promise<Result
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * The global transfer queue snapshot (issue #12): every queued/running/finished
+ * transfer across all SFTP sessions, active first.
+ */
+async sftpQueueList() : Promise<TransferQueueItemDto[]> {
+    return await TAURI_INVOKE("sftp_queue_list");
+},
+/**
+ * Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
+ * in its session's pending pool, where `activate_next` picks it up again.
+ */
+async sftpQueueRetry(id: number) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_queue_retry", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Remove finished transfers from the queue history (issue #12).
+ */
+async sftpQueueClear() : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_queue_clear") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async sftpUploadDir(sessionId: number, local: string, remote: string) : Promise<Result<null, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sftp_upload_dir", { sessionId, local, remote }) };
@@ -943,9 +973,10 @@ export type SftpDirListed = { sessionId: number; path: string; entries: FileEntr
 export type SftpDisconnected = { sessionId: number; reason: string }
 /**
  * A mutating SFTP op (upload/download/mkdir/rename/delete) finished (tech-gui.md
- * §4.3). The core's `Result<(), String>` is flattened to `ok` + an optional `error`.
+ * §4.3). The core's `Result<(), String>` is flattened to `ok` + an optional `error`;
+ * `transfer_id` resolves which queued transfer the op belongs to (issue #12).
  */
-export type SftpOpDone = { sessionId: number; ok: boolean; error?: string | null }
+export type SftpOpDone = { sessionId: number; ok: boolean; error?: string | null; transferId?: number | null }
 /**
  * A saved command snippet as the frontend sees it (tech-gui.md §4.1). Crosses the
  * boundary both ways — outbound for `list_snippets`, inbound for `save_snippet` —
@@ -994,6 +1025,23 @@ export type TransferProgress = TransferProgressDto
  * remote size could not be determined).
  */
 export type TransferProgressDto = { sessionId: number; transferId: number; rootName: string; currentFile: string; stage: string; bytesDone: number; bytesTotal: number; filesDone: number; filesTotal: number }
+/**
+ * Wire shape of one transfer-queue item (issue #12). `specta::Type` so the TS
+ * binding regenerates; direction and state map to plain lowercase strings.
+ */
+export type TransferQueueItemDto = { id: number; session_id: number; label: string; direction: string; 
+/**
+ * Source path (remote for downloads, local for uploads).
+ */
+source: string; 
+/**
+ * Destination path (local for downloads, remote for uploads).
+ */
+target: string; 
+/**
+ * `queued` | `active` | `done` | `failed` | `cancelled`.
+ */
+state: string; attempt: number; max_attempts: number; last_error: string | null }
 /**
  * What this desktop allows the tray (tech-gui.md §4.2 `set_tray_behavior`): an icon
  * at all, and hiding a minimized window into it.

@@ -15,7 +15,7 @@ use valkyriessh_core::ssh::client::Host;
 use valkyriessh_core::ssh::pool::PollManager;
 use valkyriessh_core::ssh::pty::PtyManager;
 use valkyriessh_core::ssh::sftp::{SftpCommand, SftpManager};
-use valkyriessh_core::ssh::transfer_queue::{QueueItem, TransferQueue};
+use valkyriessh_core::ssh::transfer_queue::{QueueItem, TransferDirection, TransferQueue};
 use valkyriessh_core::ssh::tunnel::TunnelManager;
 
 use crate::dto::{HostDto, TerminalBytes, TunnelStatusDto};
@@ -467,39 +467,35 @@ impl GuiState {
     /// Dispatch the active queue item. A closed session or full command channel is
     /// reported to the queue instead of leaving an item stuck as Active; bounded
     /// retries then advance the session to its next item.
-    pub fn dispatch_queue_item(&self, mut item: QueueItem, mut transfer_id: TransferId) {
+    pub fn dispatch_queue_item(
+        &self,
+        mut item: QueueItem,
+        mut transfer_id: TransferId,
+    ) {
         loop {
             let is_directory = item.label.starts_with("upload dir ")
                 || item.label.starts_with("download dir ");
             let command = match (item.direction, is_directory) {
-                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Upload, true) => {
-                    SftpCommand::UploadDir {
-                        local: item.source.clone(),
-                        remote: item.target.clone(),
-                        transfer_id,
-                    }
-                }
-                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Upload, false) => {
-                    SftpCommand::Upload {
-                        local: item.source.clone(),
-                        remote: item.target.clone(),
-                        transfer_id,
-                    }
-                }
-                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Download, true) => {
-                    SftpCommand::DownloadDir {
-                        remote: item.source.clone(),
-                        local: item.target.clone(),
-                        transfer_id,
-                    }
-                }
-                (valkyriessh_core::ssh::transfer_queue::TransferDirection::Download, false) => {
-                    SftpCommand::Download {
-                        remote: item.source.clone(),
-                        local: item.target.clone(),
-                        transfer_id,
-                    }
-                }
+                (TransferDirection::Upload, true) => SftpCommand::UploadDir {
+                    local: item.source.clone(),
+                    remote: item.target.clone(),
+                    transfer_id,
+                },
+                (TransferDirection::Upload, false) => SftpCommand::Upload {
+                    local: item.source.clone(),
+                    remote: item.target.clone(),
+                    transfer_id,
+                },
+                (TransferDirection::Download, true) => SftpCommand::DownloadDir {
+                    remote: item.source.clone(),
+                    local: item.target.clone(),
+                    transfer_id,
+                },
+                (TransferDirection::Download, false) => SftpCommand::Download {
+                    remote: item.source.clone(),
+                    local: item.target.clone(),
+                    transfer_id,
+                },
             };
             if self.send_sftp(item.session_id, command) {
                 return;

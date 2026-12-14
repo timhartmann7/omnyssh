@@ -2,6 +2,9 @@
   // Run dialog (tech-gui.md §2.2): collect any declared param values, pick one or
   // more hosts to run on (broadcast), then execute. Host references show their live
   // status dot via the shared server-state palette. Semantic tokens only.
+  // With streaming on (issue 153) the results panel shows each host's completed
+  // stdout lines as they arrive and offers a Stop button; off keeps the one-shot,
+  // buffered path.
   import { get } from 'svelte/store';
   import type { SnippetDto } from '#lib/bindings';
   import { Button, StatusDot, Icon } from '#lib/theme';
@@ -18,7 +21,12 @@
     onCancel
   }: {
     snippet: SnippetDto;
-    onExecute: (hostNames: string[], params: Record<string, string>, confirmProduction: boolean) => void;
+    onExecute: (
+      hostNames: string[],
+      params: Record<string, string>,
+      confirmProduction: boolean,
+      stream: boolean
+    ) => void;
     onCancel: () => void;
   } = $props();
 
@@ -50,6 +58,9 @@
     selectedHosts.filter((h) => h.readOnly).map((h) => h.name)
   );
   let productionConfirmed = $state(false);
+  // Live streaming is the default: it strictly adds capability (live lines + stop)
+  // over the buffered path, and the final result is identical either way.
+  let stream = $state(true);
   $effect(() => {
     void selectedProduction.join(',');
     productionConfirmed = false;
@@ -75,7 +86,12 @@
 
   function run(): void {
     if (!canRun) return;
-    onExecute([...selected], { ...values }, selectedProduction.length > 0 && productionConfirmed);
+    onExecute(
+      [...selected],
+      { ...values },
+      selectedProduction.length > 0 && productionConfirmed,
+      stream
+    );
   }
 
   const field =
@@ -190,6 +206,11 @@
         </label>
       </div>
     {/if}
+
+    <label class="flex cursor-pointer items-center gap-2 text-xs text-muted">
+      <input type="checkbox" bind:checked={stream} class="accent-current" />
+      Stream output live — lines appear as they complete, and the run can be stopped.
+    </label>
   </div>
 
   <footer class="flex justify-end gap-2 border-t border-default px-5 py-3">

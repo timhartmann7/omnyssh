@@ -4,6 +4,8 @@
 //! fresh SSH session and emits a `snippet-result` per host (§4.3).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
@@ -15,7 +17,7 @@ use valkyriessh_core::ssh::session::SshSession;
 use crate::dto::SnippetDto;
 use crate::error::CommandError;
 use crate::events;
-use crate::state::GuiState;
+use crate::state::{GuiState, SnippetRunHandle};
 
 /// List saved snippets from the shared `snippets.toml` (tech-gui.md §4.2).
 #[tauri::command]
@@ -53,6 +55,11 @@ pub async fn delete_snippet(name: String) -> Result<(), CommandError> {
 /// provided values into declared placeholders, then fires one task per host that
 /// runs the command over a fresh SSH session and emits a `snippet-result` (§4.3).
 /// Fire-and-forget: results arrive as events, mirroring the core's own model.
+///
+/// With `stream`, each host's run goes through [`SshSession::exec_stream`] instead:
+/// every completed stdout line is emitted as a `snippet-output` tagged with the
+/// returned `run_id`, and [`stop_snippet_run`] can halt the run while it lives.
+/// Returns the run id either way — the frontend anchors its results panel on it.
 #[tauri::command]
 #[specta::specta]
 pub async fn execute_snippet(
@@ -62,7 +69,8 @@ pub async fn execute_snippet(
     host_names: Vec<String>,
     params: HashMap<String, String>,
     confirm_production: Option<bool>,
-) -> Result<(), CommandError> {
+    stream: Option<bool>,
+) -> Result<u64, CommandError> {
     let snippet = load()
         .await?
         .into_iter()
@@ -88,25 +96,139 @@ pub async fn execute_snippet(
         }
     })?;
 
+    let streaming = stream.unwrap_or(false);
+    let run_id = state.next_snippet_run_id();
+    // Registered before the first spawn, so an immediate Stop always finds the run.
+    let runs = state.snippet_runs();
+    let entry = if streaming {
+        let handle = Arc::new(SnippetRunHandle {
+            cancel: Arc::new(AtomicBool::new(false)),
+            active: AtomicUsize::new(hosts.len()),
+        });
+        runs.lock()
+            .expect("snippet run registry poisoned")
+            .insert(run_id, Arc::clone(&handle));
+        Some(handle)
+    } else {
+        None
+    };
+
     for host in hosts {
         let app = app.clone();
         let command = command.clone();
         let snippet_name = snippet_name.clone();
-        tauri::async_runtime::spawn(async move {
-            let (ok, output) = match run_on_host(&host, &command).await {
-                Ok(stdout) => (true, stdout),
-                Err(message) => (false, message),
-            };
-            let _ = events::SnippetResult {
-                host_name: host.name,
-                snippet_name,
-                ok,
-                output,
-            }
-            .emit(&app);
-        });
+        if let Some(entry) = entry.clone() {
+            let runs = Arc::clone(&runs);
+            tauri::async_runtime::spawn(async move {
+                let (ok, output) =
+                    run_on_host_streamed(&host, &command, &entry, &app, &snippet_name, run_id)
+                        .await;
+                let _ = events::SnippetResult {
+                    host_name: host.name,
+                    snippet_name,
+                    ok,
+                    output,
+                }
+                .emit(&app);
+                release_run(Arc::clone(&runs), run_id, &entry);
+            });
+        } else {
+            tauri::async_runtime::spawn(async move {
+                let (ok, output) = match run_on_host(&host, &command).await {
+                    Ok(stdout) => (true, stdout),
+                    Err(message) => (false, message),
+                };
+                let _ = events::SnippetResult {
+                    host_name: host.name,
+                    snippet_name,
+                    ok,
+                    output,
+                }
+                .emit(&app);
+            });
+        }
     }
-    Ok(())
+    Ok(run_id)
+}
+
+/// Stop a streaming snippet run by id (issue #153): sets the run's cancel flag; each
+/// host task notices within ~250 ms, closes its channel, and reports "stopped by
+/// user" through `snippet-result`. Stopping a run that already finished is an error —
+/// there is nothing left to cancel. The one-shot (non-streaming) path has no live
+/// handle and cannot be stopped.
+#[tauri::command]
+#[specta::specta]
+pub fn stop_snippet_run(state: State<'_, GuiState>, run_id: u64) -> Result<(), CommandError> {
+    let entry = state
+        .snippet_runs()
+        .lock()
+        .expect("snippet run registry poisoned")
+        .get(&run_id)
+        .cloned();
+    match entry {
+        Some(handle) => {
+            handle.cancel.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        None => Err(CommandError {
+            message: format!("no streaming run {run_id} — it already finished or never existed"),
+        }),
+    }
+}
+
+/// Drop one host from a streamed run; the registry entry leaves when the last task ends.
+fn release_run(
+    runs: Arc<Mutex<HashMap<u64, Arc<SnippetRunHandle>>>>,
+    run_id: u64,
+    entry: &Arc<SnippetRunHandle>,
+) {
+    // fetch_sub returns the pre-decrement value: 1 means this was the last host.
+    if entry.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+        runs.lock()
+            .expect("snippet run registry poisoned")
+            .remove(&run_id);
+    }
+}
+
+/// Stream one host's snippet run (issue #153): connect, exec with per-line event
+/// emission, and map the outcome onto the same `(ok, output)` shape as the one-shot
+/// path so the frontend's result folding is unchanged.
+async fn run_on_host_streamed(
+    host: &Host,
+    command: &str,
+    entry: &Arc<SnippetRunHandle>,
+    app: &AppHandle,
+    snippet_name: &str,
+    run_id: u64,
+) -> (bool, String) {
+    let session = match SshSession::connect(host).await {
+        Ok(session) => session,
+        Err(e) => return (false, format!("Connect failed: {e}")),
+    };
+    let outcome = match session
+        .exec_stream(command, Arc::clone(&entry.cancel), |line| {
+            let _ = events::SnippetOutput {
+                run_id,
+                host_name: host.name.clone(),
+                snippet_name: snippet_name.to_string(),
+                line,
+            }
+            .emit(app);
+        })
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            session.disconnect().await;
+            return (false, format!("Command failed: {e}"));
+        }
+    };
+    session.disconnect().await;
+    if outcome.stopped {
+        // A stop is not a remote failure — say plainly what happened.
+        return (false, "stopped by user".to_string());
+    }
+    (true, outcome.stdout)
 }
 
 /// Load the snippet list off the async worker (parsing is blocking I/O).

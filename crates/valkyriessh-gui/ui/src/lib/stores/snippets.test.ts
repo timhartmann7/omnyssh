@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
-import type { SnippetResult } from '#lib/bindings';
+import type { SnippetOutput, SnippetResult } from '#lib/bindings';
 import {
+  attachRunId,
   beginRun,
   clearRun,
   failPendingRun,
+  MAX_LIVE_LINES,
+  reduceRunOutput,
   reduceRunResult,
   snippetRun,
   type SnippetRun
@@ -113,5 +116,91 @@ describe('reduceRunResult', () => {
 
   it('is a no-op when no run is active', () => {
     expect(reduceRunResult(null, result({}))).toBeNull();
+  });
+});
+
+function output(partial: Partial<SnippetOutput>): SnippetOutput {
+  return { runId: 7, hostName: 'web-1', snippetName: 'deploy', line: 'step 1', ...partial };
+}
+
+const streamingRun: SnippetRun = {
+  snippetName: 'deploy',
+  streaming: true,
+  runId: 7,
+  entries: [
+    { hostName: 'web-1', pending: true, ok: false, output: '' },
+    { hostName: 'web-2', pending: true, ok: false, output: '' }
+  ]
+};
+
+describe('streaming runs (issue #153)', () => {
+  beforeEach(() => snippetRun.set(null));
+
+  it('beginRun marks a streaming run and leaves entries without lines', () => {
+    beginRun('deploy', ['web-1'], true);
+    expect(get(snippetRun)).toMatchObject({ snippetName: 'deploy', streaming: true });
+    expect(get(snippetRun)?.entries[0]).toEqual({ hostName: 'web-1', pending: true, ok: false, output: '' });
+  });
+
+  it('attachRunId records the id, and is a no-op with no run', () => {
+    attachRunId(7);
+    expect(get(snippetRun)).toBeNull();
+    beginRun('deploy', ['web-1'], true);
+    attachRunId(42);
+    expect(get(snippetRun)?.runId).toBe(42);
+  });
+
+  it('appends matched lines to the pending host entry, keeping it pending', () => {
+    const next = reduceRunOutput(streamingRun, output({}));
+    expect(next?.entries[0]).toEqual({
+      hostName: 'web-1',
+      pending: true,
+      ok: false,
+      output: '',
+      lines: ['step 1']
+    });
+    expect(next?.entries[1].pending).toBe(true);
+    // A second line appends; the run object itself keeps streaming state.
+    const again = reduceRunOutput(next, output({ line: 'step 2' }));
+    expect(again?.entries[0].lines).toEqual(['step 1', 'step 2']);
+  });
+
+  it('ignores lines for a different run id (concurrent runs never interleave)', () => {
+    expect(reduceRunOutput(streamingRun, output({ runId: 8 }))).toBe(streamingRun);
+  });
+
+  it('ignores lines before the run id is attached (the execute race window)', () => {
+    const unattached = { ...streamingRun, runId: null };
+    expect(reduceRunOutput(unattached, output({}))).toBe(unattached);
+  });
+
+  it('ignores lines for another snippet or an unknown/resolved host', () => {
+    expect(reduceRunOutput(streamingRun, output({ snippetName: 'other' }))).toBe(streamingRun);
+    expect(reduceRunOutput(streamingRun, output({ hostName: 'db-9' }))).toBe(streamingRun);
+    const resolved = reduceRunResult(
+      { ...streamingRun, entries: [{ ...streamingRun.entries[0], pending: false }, streamingRun.entries[1]] },
+      result({})
+    );
+    expect(reduceRunOutput(resolved, output({}))).toBe(resolved);
+  });
+
+  it('is a no-op for a non-streaming run and with no active run', () => {
+    const buffered = { ...streamingRun, streaming: undefined };
+    expect(reduceRunOutput(buffered, output({}))).toBe(buffered);
+    expect(reduceRunOutput(null, output({}))).toBeNull();
+  });
+
+  it('caps live lines at MAX_LIVE_LINES, keeping the tail', () => {
+    let run = streamingRun;
+    for (let i = 0; i < MAX_LIVE_LINES + 5; i++) run = reduceRunOutput(run, output({ line: `l${i}` }))!;
+    const lines = run.entries[0].lines!;
+    expect(lines).toHaveLength(MAX_LIVE_LINES);
+    expect(lines[0]).toBe('l5'); // the head was dropped, the tail kept
+  });
+
+  it('the final result closes a streaming entry and drops its live lines', () => {
+    const withLines = reduceRunOutput(streamingRun, output({}));
+    const closed = reduceRunResult(withLines, result({ hostName: 'web-1' }));
+    expect(closed?.entries[0]).toEqual({ hostName: 'web-1', pending: false, ok: true, output: 'done' });
   });
 });

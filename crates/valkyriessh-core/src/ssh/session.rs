@@ -697,6 +697,83 @@ impl SshSession {
             .context("read command output")
     }
 
+    /// Runs `cmd` on a fresh channel, delivering each completed stdout line to
+    /// `on_line` as it arrives, and returns everything once the command ends.
+    ///
+    /// The streaming counterpart of [`SshSession::run_command`] for long-running
+    /// snippets (issue #153): there is deliberately **no** 30 s cap — a stream may
+    /// run indefinitely, and the caller's cancel flag is the only escape hatch.
+    /// stderr is discarded, matching `run_command`'s stdout-only contract.
+    ///
+    /// Cancellation is cooperative: `cancel` is polled every 250 ms while the
+    /// channel is read, so a stop lands within that window even when the remote
+    /// produces nothing. Stopping closes the session channel (the SSH protocol has
+    /// no in-band signal for an exec channel), which sshd normally propagates to
+    /// the remote process as SIGHUP.
+    ///
+    /// # Errors
+    /// As [`SshSession::run_command`]: channel-open, exec, or read failures. A stop
+    /// is **not** an error — it returns `Ok` with `StreamOutcome::stopped` set.
+    pub async fn exec_stream(
+        &self,
+        cmd: &str,
+        cancel: Arc<AtomicBool>,
+        mut on_line: impl FnMut(String),
+    ) -> anyhow::Result<StreamOutcome> {
+        let mut channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .context("open SSH channel")?;
+
+        channel.exec(true, cmd).await.context("exec SSH command")?;
+
+        let mut splitter = LineSplitter::new();
+        let mut stdout = String::new();
+        let mut exit_status = None;
+        let mut stopped = false;
+
+        loop {
+            let msg = tokio::select! {
+                received = channel.wait() => received,
+                _ = wait_for_cancel(&cancel) => {
+                    stopped = true;
+                    break;
+                }
+            };
+            match msg {
+                Some(ChannelMsg::Data { data }) => {
+                    for line in splitter.push(&data) {
+                        // `.lines()` semantics, same normalisation as `collect_output`:
+                        // every complete line gains its newline.
+                        stdout.push_str(&line);
+                        stdout.push('\n');
+                        on_line(line);
+                    }
+                }
+                Some(ChannelMsg::ExtendedData { .. }) => {} // stderr — discard, matching exec()
+                Some(ChannelMsg::ExitStatus { exit_status: code }) => exit_status = Some(code),
+                Some(ChannelMsg::Eof) => {} // ExitStatus may arrive after Eof
+                Some(ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+
+        // A trailing partial line is still output; collect_output's flat_map appends a
+        // newline even for it, so mirror that for identical text.
+        if let Some(line) = splitter.finish() {
+            stdout.push_str(&line);
+            stdout.push('\n');
+            on_line(line);
+        }
+
+        Ok(StreamOutcome {
+            stdout,
+            exit_status,
+            stopped,
+        })
+    }
+
     /// Opens a new SSH channel, requests the SFTP subsystem, and returns the
     /// channel as an async stream suitable for [`russh_sftp::client::SftpSession::new`].
     ///
@@ -2255,6 +2332,126 @@ async fn collect_output(
     let raw = String::from_utf8_lossy(&buf);
     let normalised: String = raw.lines().flat_map(|l| [l, "\n"]).collect();
     Ok((normalised, exit_status))
+}
+
+/// The result of a streamed command execution ([`SshSession::exec_stream`]).
+#[derive(Debug)]
+pub struct StreamOutcome {
+    /// All stdout seen — the same text `run_command` would return for the same
+    /// command run to completion.
+    pub stdout: String,
+    /// The remote exit status, if it arrived before the stream ended.
+    pub exit_status: Option<u32>,
+    /// True when the caller's cancel flag stopped the read early — a stop is a
+    /// normal outcome, not an error.
+    pub stopped: bool,
+}
+
+/// Completes when `cancel` is set; polled at 250 ms so a stop lands promptly even
+/// while no SSH message arrives. Never completes otherwise — `tokio::select!`
+/// simply drops it once the channel side wins the race.
+async fn wait_for_cancel(cancel: &AtomicBool) {
+    loop {
+        time::sleep(Duration::from_millis(250)).await;
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+    }
+}
+
+/// Splits a byte stream into complete lines as chunks arrive (issue #153). Bytes
+/// are buffered until a newline completes their line, so a multi-byte UTF-8 code
+/// point split across chunks decodes correctly — a continuation byte never
+/// equals `\n`, so a chunk boundary can only fall between whole characters.
+#[derive(Default)]
+pub(crate) struct LineSplitter {
+    pending: Vec<u8>,
+}
+
+impl LineSplitter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed one chunk; returns the lines it completed (newline stripped, a trailing
+    /// `\r` dropped for CRLF safety). A chunk with no newline yields no lines.
+    pub fn push(&mut self, data: &[u8]) -> Vec<String> {
+        self.pending.extend_from_slice(data);
+        let mut lines = Vec::new();
+        while let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
+            let mut line: Vec<u8> = self.pending.drain(..=pos).collect();
+            line.pop(); // the '\n'
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            lines.push(String::from_utf8_lossy(&line).into_owned());
+        }
+        lines
+    }
+
+    /// The trailing partial line once the stream ends — `None` when the stream ended
+    /// on a newline or produced nothing at all. A lone trailing `\r` is dropped for
+    /// display safety (`collect_output` would keep it; this one character aside, the
+    /// streamed text matches).
+    pub fn finish(&mut self) -> Option<String> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let mut rest = std::mem::take(&mut self.pending);
+        if rest.last() == Some(&b'\r') {
+            rest.pop();
+        }
+        Some(String::from_utf8_lossy(&rest).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod line_splitter_tests {
+    use super::LineSplitter;
+
+    #[test]
+    fn complete_lines_come_out_as_they_complete() {
+        let mut splitter = LineSplitter::new();
+        assert_eq!(splitter.push(b"one\ntwo\n"), vec!["one", "two"]);
+        assert_eq!(splitter.finish(), None);
+    }
+
+    #[test]
+    fn a_line_split_across_chunks_waits_for_its_newline() {
+        let mut splitter = LineSplitter::new();
+        assert_eq!(splitter.push(b"ab"), Vec::<String>::new());
+        assert_eq!(splitter.push(b"cd\n"), vec!["abcd"]);
+    }
+
+    #[test]
+    fn crlf_line_endings_are_trimmed() {
+        let mut splitter = LineSplitter::new();
+        assert_eq!(splitter.push(b"a\r\nb\r\n"), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_trailing_partial_line_survives_finish() {
+        let mut splitter = LineSplitter::new();
+        assert_eq!(splitter.push(b"x\npar"), vec!["x"]);
+        assert_eq!(splitter.finish(), Some("par".to_string()));
+    }
+
+    #[test]
+    fn finish_is_none_on_a_clean_stream() {
+        let mut splitter = LineSplitter::new();
+        assert_eq!(splitter.push(b"x\n"), vec!["x"]);
+        assert_eq!(splitter.finish(), None);
+    }
+
+    #[test]
+    fn a_multi_byte_code_point_split_across_chunks_decodes_once_the_line_completes() {
+        let mut splitter = LineSplitter::new();
+        // "héllo\n" — cut between é's two bytes.
+        let bytes = "héllo\n".as_bytes();
+        let split_at = 3; // 'h' is 1 byte, é is 2: the cut lands mid-é
+        assert_eq!(splitter.push(&bytes[..split_at]), Vec::<String>::new());
+        assert_eq!(splitter.push(&bytes[split_at..]), vec!["héllo"]);
+    }
 }
 
 #[cfg(test)]

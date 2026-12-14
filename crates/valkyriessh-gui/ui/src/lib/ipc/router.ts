@@ -20,6 +20,7 @@ import type {
   SftpDirListed,
   SftpDisconnected,
   SftpOpDone,
+  SnippetOutput,
   SnippetResult,
   TransferProgressDto,
   TunnelStatusChanged
@@ -30,7 +31,7 @@ import { metrics, mergeMetrics, recordMetricHistory } from '#lib/stores/metrics'
 import { evaluateReachabilityAlert, recordMetricSample } from '#lib/stores/metricAlerts';
 import { services } from '#lib/stores/services';
 import { tunnels } from '#lib/stores/tunnels';
-import { snippetRun, reduceRunResult } from '#lib/stores/snippets';
+import { snippetRun, reduceRunOutput, reduceRunResult } from '#lib/stores/snippets';
 import { sessions } from '#lib/stores/sessions';
 import { sftp } from '#lib/stores/sftp';
 import { closeSession } from '#lib/stores/navigation';
@@ -101,6 +102,12 @@ export function applyTunnelStatusChanged(payload: TunnelStatusChanged): void {
 
 export function applySnippetResult(payload: SnippetResult): void {
   snippetRun.update((run) => reduceRunResult(run, payload));
+}
+
+// A completed stdout line of a streaming run (issue #153). Matched against the
+// attached run id so concurrent runs never interleave on screen.
+export function applySnippetOutput(payload: SnippetOutput): void {
+  snippetRun.update((run) => reduceRunOutput(run, payload));
 }
 
 // A terminal's remote shell exited or its connection dropped (tech-gui.md §3.4). The

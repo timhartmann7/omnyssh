@@ -69,6 +69,20 @@ pub struct SnippetResult {
     pub output: String,
 }
 
+/// One completed stdout line from a **streaming** snippet run (issue #153, tech-gui.md
+/// §4.3). Emitted while `execute_snippet` runs in stream mode; `run_id` ties every
+/// line to one execution so concurrent runs never interleave on screen. The final
+/// `snippet-result` still closes the run — streamed lines are a live view of the same
+/// output the result carries.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetOutput {
+    pub run_id: u64,
+    pub host_name: String,
+    pub snippet_name: String,
+    pub line: String,
+}
+
 /// A terminal session's remote shell exited or its connection dropped (tech-gui.md
 /// §4.3). Carries the **public** registry id (the forwarder maps the core's inner PTY
 /// id, §3.4). A tab that got output stays open on its last screen, closed by the user;

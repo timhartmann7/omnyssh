@@ -4,7 +4,10 @@ import { expect, test, type Page } from '@playwright/test';
 // SPA; Tauri is absent, so we stub `__TAURI_INTERNALS__` at the boundary (§6.4). The
 // stub is stateful: save/delete mutate an in-memory list that `list_snippets` reads
 // back (so CRUD round-trips are observable), and `execute_snippet` delivers a
-// `snippet-result` event per host through the same listener the app registers.
+// `snippet-result` event per host through the same listener the app registers. A
+// streaming run (`stream: true`, issue #153) additionally emits `snippet-output`
+// lines tagged with its `run_id` before the result lands, and accepts
+// `stop_snippet_run` by ending every pending host as "stopped by user".
 const HOSTS = [
   { name: 'web-1', hostname: 'web-1.example.com', user: 'deploy', port: 22, tags: ['prod'], source: 'manual', hasKey: true, localForwards: [], tunnelAutostart: false, forwardAgent: false },
   { name: 'db-1', hostname: 'db-1.example.com', user: 'root', port: 22, tags: [], source: 'manual', hasKey: false, localForwards: [], tunnelAutostart: false, forwardAgent: false }
@@ -20,7 +23,11 @@ async function boot(page: Page, snippetsFixture = SNIPPETS, hostsFixture = HOSTS
     ({ hosts, snippets }) => {
       let cbid = 0;
       const listeners: Record<string, number[]> = {};
-      const state: { snippets: Array<Record<string, unknown>> } = { snippets: [...snippets] };
+      const state: {
+        snippets: Array<Record<string, unknown>>;
+        lastRunId: number;
+        runs: Map<number, { pending: Set<string>; timers: number[]; snippetName: string }>;
+      } = { snippets: [...snippets], lastRunId: 0, runs: new Map() };
       const win = window as unknown as Record<string, unknown>;
 
       function fire(event: string, payload: unknown): void {
@@ -50,12 +57,52 @@ async function boot(page: Page, snippetsFixture = SNIPPETS, hostsFixture = HOSTS
               state.snippets = state.snippets.filter((x) => (x as { name: string }).name !== args.name);
               return Promise.resolve(null);
             case 'execute_snippet': {
-              const { snippetName, hostNames } = args as { snippetName: string; hostNames: string[] };
+              const { snippetName, hostNames, stream } = args as {
+                snippetName: string;
+                hostNames: string[];
+                stream?: boolean;
+              };
+              if (stream) {
+                // A streaming run resolves slowly enough to observe live lines and
+                // a stop; every timer is cancellable so the stop path wins the race.
+                const runId = ++state.lastRunId;
+                const timers: number[] = [];
+                const pending = new Set(hostNames);
+                state.runs.set(runId, { pending, timers, snippetName });
+                let at = 150;
+                for (const hostName of hostNames) {
+                  for (const line of [`first line on ${hostName}`, `second line on ${hostName}`]) {
+                    timers.push(
+                      setTimeout(() => fire('snippet-output', { runId, hostName, snippetName, line }), at)
+                    );
+                    at += 75;
+                  }
+                  timers.push(
+                    setTimeout(() => {
+                      pending.delete(hostName);
+                      fire('snippet-result', { hostName, snippetName, ok: true, output: `output from ${hostName}` });
+                    }, 2500)
+                  );
+                }
+                return Promise.resolve(runId);
+              }
               setTimeout(() => {
                 for (const hostName of hostNames) {
                   fire('snippet-result', { hostName, snippetName, ok: true, output: `output from ${hostName}` });
                 }
               }, 0);
+              return Promise.resolve(null);
+            }
+            case 'stop_snippet_run': {
+              const run = state.runs.get(args.runId as number);
+              if (run) {
+                for (const t of run.timers) clearTimeout(t);
+                state.runs.delete(args.runId as number);
+                for (const hostName of run.pending) {
+                  setTimeout(() =>
+                    fire('snippet-result', { hostName, snippetName: run.snippetName, ok: true, output: 'stopped by user' }), 50);
+                }
+              }
               return Promise.resolve(null);
             }
             case 'plugin:event|listen': {
@@ -104,6 +151,45 @@ test('executes a snippet on a chosen host and shows the per-host result', async 
   await expect(results).toBeVisible();
   await expect(results.getByText('web-1', { exact: true })).toBeVisible();
   await expect(results.getByText('output from web-1')).toBeVisible();
+});
+
+test('streaming shows completed lines live and Stop ends the run (issue #153)', async ({ page }) => {
+  await boot(page);
+  await page.getByRole('button', { name: 'Run uptime' }).click();
+  const runner = page.getByRole('dialog', { name: 'Run snippet' });
+  // Live streaming is on by default.
+  await expect(runner.getByLabel(/Stream output live/)).toBeChecked();
+  await runner.getByRole('checkbox', { name: 'web-1' }).click();
+  await runner.getByRole('button', { name: /Run on 1 host/ }).click();
+
+  const results = page.getByRole('dialog', { name: 'Snippet results' });
+  await expect(results.getByText('Running…')).toBeVisible();
+  // Completed lines land live under the pending entry, before any result arrives.
+  await expect(results.getByText('first line on web-1')).toBeVisible();
+  await expect(results.getByText('second line on web-1')).toBeVisible();
+
+  const stop = results.getByRole('button', { name: 'Stop' });
+  await expect(stop).toBeEnabled();
+  await stop.click();
+
+  // The stopped run is reported back as a normal result: the live view is replaced
+  // by the final output and nothing stays pending.
+  await expect(results.getByText('stopped by user')).toBeVisible();
+  await expect(results.getByText('Running…')).toHaveCount(0);
+  await expect(results.getByText('first line on web-1')).toHaveCount(0);
+});
+
+test('a non-streaming run offers no Stop', async ({ page }) => {
+  await boot(page);
+  await page.getByRole('button', { name: 'Run uptime' }).click();
+  const runner = page.getByRole('dialog', { name: 'Run snippet' });
+  await runner.getByLabel(/Stream output live/).uncheck();
+  await runner.getByRole('checkbox', { name: 'web-1' }).click();
+  await runner.getByRole('button', { name: /Run on 1 host/ }).click();
+
+  const results = page.getByRole('dialog', { name: 'Snippet results' });
+  await expect(results.getByText('output from web-1')).toBeVisible();
+  await expect(results.getByRole('button', { name: 'Stop' })).toHaveCount(0);
 });
 
 test('prompts for declared params before executing', async ({ page }) => {

@@ -33,7 +33,9 @@ use commands::sftp::{
     sftp_read_file, sftp_remove_temp_file, sftp_rename, sftp_upload, sftp_upload_dir,
     sftp_write_file,
 };
-use commands::snippets::{delete_snippet, execute_snippet, list_snippets, save_snippet};
+use commands::snippets::{
+    delete_snippet, execute_snippet, list_snippets, save_snippet, stop_snippet_run,
+};
 use commands::terminal::{
     terminal_close, terminal_copy, terminal_open, terminal_paste, terminal_resize, terminal_write,
 };
@@ -116,6 +118,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             save_snippet,
             delete_snippet,
             execute_snippet,
+            stop_snippet_run,
             terminal_open,
             terminal_write,
             terminal_resize,
@@ -191,6 +194,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::ServicesFailed,
             events::TunnelStatusChanged,
             events::SnippetResult,
+            events::SnippetOutput,
             events::TerminalExited,
             events::SftpConnected,
             events::SftpDirListed,

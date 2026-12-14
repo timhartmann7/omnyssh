@@ -101,10 +101,30 @@ async deleteSnippet(name: string) : Promise<Result<null, CommandError>> {
  * provided values into declared placeholders, then fires one task per host that
  * runs the command over a fresh SSH session and emits a `snippet-result` (§4.3).
  * Fire-and-forget: results arrive as events, mirroring the core's own model.
+ * 
+ * With `stream`, each host's run goes through [`SshSession::exec_stream`] instead:
+ * every completed stdout line is emitted as a `snippet-output` tagged with the
+ * returned `run_id`, and [`stop_snippet_run`] can halt the run while it lives.
+ * Returns the run id either way — the frontend anchors its results panel on it.
  */
-async executeSnippet(snippetName: string, hostNames: string[], params: Partial<{ [key in string]: string }>, confirmProduction: boolean | null) : Promise<Result<null, CommandError>> {
+async executeSnippet(snippetName: string, hostNames: string[], params: Partial<{ [key in string]: string }>, confirmProduction: boolean | null, stream: boolean | null) : Promise<Result<number, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("execute_snippet", { snippetName, hostNames, params, confirmProduction }) };
+    return { status: "ok", data: await TAURI_INVOKE("execute_snippet", { snippetName, hostNames, params, confirmProduction, stream }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Stop a streaming snippet run by id (issue #153): sets the run's cancel flag; each
+ * host task notices within ~250 ms, closes its channel, and reports "stopped by
+ * user" through `snippet-result`. Stopping a run that already finished is an error —
+ * there is nothing left to cancel. The one-shot (non-streaming) path has no live
+ * handle and cannot be stopped.
+ */
+async stopSnippetRun(runId: number) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_snippet_run", { runId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -868,6 +888,7 @@ sftpConnected: SftpConnected,
 sftpDirListed: SftpDirListed,
 sftpDisconnected: SftpDisconnected,
 sftpOpDone: SftpOpDone,
+snippetOutput: SnippetOutput,
 snippetResult: SnippetResult,
 terminalExited: TerminalExited,
 transferProgress: TransferProgress,
@@ -896,6 +917,7 @@ sftpConnected: "sftp-connected",
 sftpDirListed: "sftp-dir-listed",
 sftpDisconnected: "sftp-disconnected",
 sftpOpDone: "sftp-op-done",
+snippetOutput: "snippet-output",
 snippetResult: "snippet-result",
 terminalExited: "terminal-exited",
 transferProgress: "transfer-progress",
@@ -1126,6 +1148,14 @@ export type SftpOpDone = { sessionId: number; ok: boolean; error?: string | null
  * the sparse `snippets.toml` the TUI writes.
  */
 export type SnippetDto = { name: string; command: string; scope: SnippetScopeDto; host?: string | null; tags?: string[] | null; params?: string[] | null }
+/**
+ * One completed stdout line from a **streaming** snippet run (issue #153, tech-gui.md
+ * §4.3). Emitted while `execute_snippet` runs in stream mode; `run_id` ties every
+ * line to one execution so concurrent runs never interleave on screen. The final
+ * `snippet-result` still closes the run — streamed lines are a live view of the same
+ * output the result carries.
+ */
+export type SnippetOutput = { runId: number; hostName: string; snippetName: string; line: string }
 /**
  * Result of running a snippet on one host (tech-gui.md §4.3). Emitted directly by
  * `execute_snippet` per host (one-shot `SshSession::run_command`), not via the

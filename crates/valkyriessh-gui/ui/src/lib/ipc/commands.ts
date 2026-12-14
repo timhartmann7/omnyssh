@@ -63,19 +63,31 @@ export async function deleteSnippet(name: string): Promise<void> {
   if (res.status === "error") throw new Error(res.error.message);
 }
 
-/** Run a snippet on one or more hosts; results arrive as `snippet-result` events. */
+/** Run a snippet on one or more hosts; results arrive as `snippet-result` events.
+ *  With `stream`, each completed stdout line also arrives live as a `snippet-output`
+ *  event and the run can be halted with `stopSnippetRun`. Returns the backend run id. */
 export async function executeSnippet(
   snippetName: string,
   hostNames: string[],
   params: Record<string, string>,
   confirmProduction = false,
-): Promise<void> {
+  stream = false,
+): Promise<number> {
   const res = await commands.executeSnippet(
     snippetName,
     hostNames,
     params,
     confirmProduction,
+    stream,
   );
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Stop a streaming snippet run by id (issue #153). Each host task notices within
+ *  ~250 ms and reports through `snippet-result`. Errors if the run already ended. */
+export async function stopSnippetRun(runId: number): Promise<void> {
+  const res = await commands.stopSnippetRun(runId);
   if (res.status === "error") throw new Error(res.error.message);
 }
 

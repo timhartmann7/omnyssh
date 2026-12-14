@@ -22,6 +22,7 @@ import {
   applySftpDisconnected,
   applySftpOpDone,
   applySnippetResult,
+  applySnippetOutput,
   applyTerminalExited,
   applyTransferProgress,
   applyTunnelStatusChanged,
@@ -41,6 +42,7 @@ export async function startEventBridge(): Promise<() => void> {
     offs.push(await events.servicesFailed.listen((e) => applyServicesFailed(e.payload)));
     offs.push(await events.tunnelStatusChanged.listen((e) => applyTunnelStatusChanged(e.payload)));
     offs.push(await events.snippetResult.listen((e) => applySnippetResult(e.payload)));
+    offs.push(await events.snippetOutput.listen((e) => applySnippetOutput(e.payload)));
     offs.push(
       await events.terminalExited.listen((e) =>
         applyTerminalExited(e.payload.sessionId, e.payload.hadOutput)

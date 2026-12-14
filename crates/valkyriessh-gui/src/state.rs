@@ -4,7 +4,7 @@
 //! the core's inner handles. The shared engine channel feeds the bridge.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -73,6 +73,16 @@ impl SessionRegistry {
     }
 }
 
+/// A streamed snippet execution the frontend may stop while it runs (issue #153).
+/// Held by `GuiState` and cloned (`Arc`) into every per-host task; `active` counts
+/// the hosts still running, and the registry entry leaves when it hits zero.
+pub struct SnippetRunHandle {
+    /// Set by `stop_snippet_run`; polled by each host's stream read loop (~250 ms).
+    pub cancel: Arc<AtomicBool>,
+    /// Host tasks still running; last one out removes the registry entry.
+    pub active: AtomicUsize,
+}
+
 pub struct GuiState {
     /// Cached host list, mapped to `HostDto` on demand for `list_hosts`.
     hosts: RwLock<Vec<Host>>,
@@ -94,6 +104,13 @@ pub struct GuiState {
     pub(crate) queue: Mutex<TransferQueue>,
     /// Monotonic source for GUI-allocated transfer ids (§3.4).
     next_transfer_id: AtomicU64,
+    /// Monotonic source for streamed snippet execution ids (issue #153), so the
+    /// frontend can address a run's live lines and its Stop button by id.
+    next_snippet_run_id: AtomicU64,
+    /// Live streaming snippet runs keyed by run id. Values are `Arc`s so tasks share
+    /// one handle; behind an `Arc<Mutex<..>>` (the vault precedent) so the per-host
+    /// tasks hold the registry across awaits.
+    snippet_runs: Arc<Mutex<HashMap<u64, Arc<SnippetRunHandle>>>>,
     /// One-shot latch so the startup update check fires once, on the frontend's first
     /// `reload_hosts` — i.e. only after its event bridge is listening (§3.4).
     update_check_started: AtomicBool,
@@ -133,6 +150,8 @@ impl GuiState {
             queue: Mutex::new(TransferQueue::new()),
             transfer_owner: Mutex::new(HashMap::new()),
             queue_item_of_transfer: Mutex::new(HashMap::new()),
+            next_snippet_run_id: AtomicU64::new(0),
+            snippet_runs: Arc::new(Mutex::new(HashMap::new())),
             next_transfer_id: AtomicU64::new(0),
             update_check_started: AtomicBool::new(false),
             key_setup: Mutex::new(None),
@@ -204,6 +223,17 @@ impl GuiState {
     /// blocking task. Cloned `Arc`, safe to move across tasks (§3.4).
     pub fn vault_handle(&self) -> Arc<Mutex<Option<FileVault>>> {
         self.vault.clone()
+    }
+
+    /// Claim the next streamed-snippet run id — monotonic, starting at 1.
+    pub fn next_snippet_run_id(&self) -> u64 {
+        self.next_snippet_run_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// The live-run registry, cloned into spawned tasks so `stop_snippet_run` and
+    /// the completion path agree on one map.
+    pub fn snippet_runs(&self) -> Arc<Mutex<HashMap<u64, Arc<SnippetRunHandle>>>> {
+        Arc::clone(&self.snippet_runs)
     }
 
     /// `(exists, unlocked)` pair the frontend's vault prompt renders from: a vault

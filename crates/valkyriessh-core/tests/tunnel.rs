@@ -7,7 +7,7 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
 
 use russh::keys::{Algorithm, PrivateKey};
@@ -48,6 +48,21 @@ fn isolate_home() {
             }
         });
     });
+}
+
+/// Serializes the test bodies. They allocate ephemeral ports in overlapping
+/// windows — a probe binds `:0`, drops, and the port is taken up later — so two
+/// concurrent tests can be handed the same port before either uses it, and the
+/// loser fails with `Address already in use` somewhere deep in a status reason.
+/// One test at a time keeps each window to itself; the suite stays quick because
+/// no single test dominates the runtime. An async mutex, so the guard may cross
+/// await points — and a panicking test cannot poison the others.
+async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
+    static SERIAL: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    SERIAL
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
 }
 
 // ---------------------------------------------------------------------------
@@ -225,10 +240,14 @@ impl Link {
         *self.relay.lock().unwrap() = Some(relay);
     }
 
-    /// Severs every connection and stops answering.
-    fn cut(&self) {
-        if let Some(relay) = self.relay.lock().unwrap().take() {
+    /// Severs every connection and stops answering, once the old listener is
+    /// really gone — an aborted task only tears down when next polled, so a
+    /// rebind before that would find the port still held.
+    async fn cut(&self) {
+        let taken = self.relay.lock().unwrap().take();
+        if let Some(relay) = taken {
             relay.abort();
+            let _ = relay.await;
         }
     }
 
@@ -369,6 +388,7 @@ async fn is_bound(port: u16) -> bool {
 /// Several hosts at once, each with several ports — the shape asked for in #89.
 #[tokio::test]
 async fn several_hosts_each_forward_several_ports() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let (web, db, cache) = (
@@ -422,6 +442,7 @@ async fn several_hosts_each_forward_several_ports() {
 /// held the whole time so nothing else can take it.
 #[tokio::test]
 async fn a_dropped_connection_comes_back_with_its_ports() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let link = Link::to(server).await;
@@ -438,7 +459,7 @@ async fn a_dropped_connection_comes_back_with_its_ports() {
     statuses.until("flaky", |s| *s == TunnelStatus::Up).await;
     assert_eq!(round_trip(local, "before").await, "before");
 
-    link.cut();
+    link.cut().await;
     let status = statuses
         .until("flaky", |s| matches!(s, TunnelStatus::Retrying(_)))
         .await;
@@ -467,6 +488,7 @@ async fn a_dropped_connection_comes_back_with_its_ports() {
 /// A refused login ends the tunnel instead of being retried.
 #[tokio::test]
 async fn a_rejected_password_fails_without_a_retry() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let link = Link::to(server).await;
@@ -495,6 +517,7 @@ async fn a_rejected_password_fails_without_a_retry() {
 /// tunnel keeps dialling.
 #[tokio::test]
 async fn a_connection_lost_during_login_is_retried() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let link = Link::to(server).await;
@@ -520,6 +543,7 @@ async fn a_connection_lost_during_login_is_retried() {
 /// link — retrying is exactly what gets a client banned.
 #[tokio::test]
 async fn a_server_that_hangs_up_after_a_rejection_is_not_redialled() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let link = Link::to(server).await;
@@ -555,6 +579,7 @@ async fn assert_no_redial(link: &Link) {
 /// holds its ports without redialling until the key is unlocked.
 #[tokio::test]
 async fn a_locked_key_waits_for_its_passphrase() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let link = Link::to(server).await;
@@ -620,6 +645,7 @@ async fn a_locked_key_waits_for_its_passphrase() {
 /// A host key that no longer matches `known_hosts` is refused for good.
 #[tokio::test]
 async fn a_changed_host_key_fails_without_a_retry() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let impostor = ed25519().public_key().clone();
@@ -658,6 +684,7 @@ async fn a_changed_host_key_fails_without_a_retry() {
 /// A port already taken fails the tunnel before any dial.
 #[tokio::test]
 async fn a_busy_port_fails_before_dialling() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let link = Link::to(server).await;
@@ -677,6 +704,7 @@ async fn a_busy_port_fails_before_dialling() {
 /// Stopping reports it and frees the ports at once.
 #[tokio::test]
 async fn stopping_releases_the_ports() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let target = echo_service("").await;
@@ -701,6 +729,7 @@ async fn stopping_releases_the_ports() {
 /// reading must not hold up the others (a paused download in a browser).
 #[tokio::test]
 async fn a_client_that_stops_reading_holds_up_no_other_forward() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let bulk = bulk_service(32 << 20).await;
@@ -728,6 +757,7 @@ async fn a_client_that_stops_reading_holds_up_no_other_forward() {
 /// itself stays up for the forwards that work.
 #[tokio::test]
 async fn a_forward_the_server_cannot_open_is_reported() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let (working, nothing_there) = (echo_service("").await, free_port().await);
@@ -765,6 +795,7 @@ async fn a_forward_the_server_cannot_open_is_reported() {
 /// of racing it for them, and the statuses arrive in order.
 #[tokio::test]
 async fn a_start_right_after_a_stop_takes_the_ports_over() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let target = echo_service("").await;
@@ -793,6 +824,7 @@ async fn a_start_right_after_a_stop_takes_the_ports_over() {
 /// that were never started are left alone.
 #[tokio::test]
 async fn an_edit_restarts_only_the_tunnel_it_touches() {
+    let _serial = serial().await;
     isolate_home();
     let (server, _) = ssh_server().await;
     let (old_target, new_target) = (echo_service("old:").await, echo_service("new:").await);

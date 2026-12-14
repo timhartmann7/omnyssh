@@ -8,7 +8,7 @@
   import type { SnippetDto } from '#lib/bindings';
   import { Surface, Chip, Icon, Button } from '#lib/theme';
   import { listSnippets, saveSnippet, deleteSnippet, executeSnippet } from '#lib/ipc/commands';
-  import { snippets, beginRun, failPendingRun } from '#lib/stores/snippets';
+  import { snippets, beginRun, attachRunId, failPendingRun } from '#lib/stores/snippets';
   import { lastError } from '#lib/stores/notifications';
   import { filterSnippets, emptyForm, formFromSnippet } from './snippetForm';
   import SnippetEditor from './SnippetEditor.svelte';
@@ -68,12 +68,16 @@
     snippet: SnippetDto,
     hostNames: string[],
     params: Record<string, string>,
-    confirmProduction: boolean
+    confirmProduction: boolean,
+    stream: boolean
   ): Promise<void> {
     dialog = null;
-    beginRun(snippet.name, hostNames);
+    beginRun(snippet.name, hostNames, stream);
     try {
-      await executeSnippet(snippet.name, hostNames, params, confirmProduction);
+      // The run id lands after the panel is already open (hosts may even start
+      // streaming first); attaching it later only gates live-line matching, and the
+      // final result carries the full output regardless.
+      attachRunId(await executeSnippet(snippet.name, hostNames, params, confirmProduction, stream));
     } catch (e) {
       // The command itself failed (snippet gone, no resolvable hosts): no per-host
       // results will arrive, so fail the still-pending entries rather than leave the
@@ -180,8 +184,8 @@
   {@const snippet = dialog.snippet}
   <SnippetRunner
     {snippet}
-    onExecute={(hostNames, params, confirmProduction) =>
-      execute(snippet, hostNames, params, confirmProduction)}
+    onExecute={(hostNames, params, confirmProduction, stream) =>
+      execute(snippet, hostNames, params, confirmProduction, stream)}
     onCancel={() => (dialog = null)}
   />
 {:else if dialog?.kind === 'delete'}

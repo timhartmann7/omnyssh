@@ -32,7 +32,7 @@ import { tunnels } from '#lib/stores/tunnels';
 import { snippetRun, reduceRunResult } from '#lib/stores/snippets';
 import { sessions } from '#lib/stores/sessions';
 import { sftp } from '#lib/stores/sftp';
-import { closeSession } from '#lib/stores/navigation';
+import { performClose } from '#lib/stores/navigation';
 import { lastError } from '#lib/stores/notifications';
 import {
   keySetup,
@@ -117,7 +117,7 @@ export function applyTerminalExited(sessionId: number, hadOutput: boolean): void
   const target = get(sessions).find((s) => s.termId === sessionId);
   if (!target) exitedBeforeMapped.set(sessionId, hadOutput);
   else if (hadOutput) sessions.setStatus(target.id, 'closed');
-  else closeSession(target.id);
+  else performClose(target.id);
 }
 
 /** Whether backend session `termId` exited before its tab recorded it (the fast-fail

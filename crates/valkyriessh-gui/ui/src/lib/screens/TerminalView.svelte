@@ -19,7 +19,7 @@
   } from '#lib/stores/terminalFont';
   import { xtermTheme } from '#lib/theme/terminalTheme';
   import { sessions, type Session } from '#lib/stores/sessions';
-  import { closeSession } from '#lib/stores/navigation';
+  import { requestCloseSession } from '#lib/stores/navigation';
   import { terminalDidExit } from '#lib/ipc/router';
   import { lastError } from '#lib/stores/notifications';
   import { dialogs } from '#lib/stores/dialogs';
@@ -648,7 +648,7 @@
         if (ended()) {
           if (closesEndedTab(e)) {
             e.preventDefault();
-            closeSession(session.id);
+            requestCloseSession(session.id);
           } else if (e.type === 'keydown' && e.key === 'Tab') {
             // xterm no longer takes Tab here, and moving focus off the terminal
             // would hand the Enter that closes the tab to a button.
@@ -806,7 +806,7 @@
           title="Close pane session"
           aria-label="Close {session.hostName}"
           class="rounded px-1.5 py-0.5 text-muted transition hover:bg-surface-inset hover:text-fg"
-          onclick={() => closeSession(session.id)}
+          onclick={() => requestCloseSession(session.id)}
         >
           ×
         </button>
@@ -869,7 +869,7 @@
         <button
           type="button"
           class="rounded-md px-2 py-1 text-xs text-muted transition hover:bg-surface-inset hover:text-fg"
-          onclick={() => closeSession(session.id)}
+          onclick={() => requestCloseSession(session.id)}
         >
           Close
         </button>

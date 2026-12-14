@@ -16,7 +16,7 @@
     type SessionKind
   } from '#lib/stores/sessions';
   import { sidebarCollapsed } from '#lib/stores/ui';
-  import { spawnSession, closeSession } from '#lib/stores/navigation';
+  import { spawnSession, requestCloseSession } from '#lib/stores/navigation';
   import { palette } from '#lib/stores/palette';
   import { support } from '#lib/stores/support';
 
@@ -140,7 +140,7 @@
                   class="shrink-0 rounded p-1 opacity-60 transition hover:opacity-100 {focusRing}"
                   title="Close {sessionLabel(s)}"
                   aria-label="Close {sessionLabel(s)}"
-                  onclick={() => closeSession(s.id)}
+                  onclick={() => requestCloseSession(s.id)}
                 >
                   <Icon name="close" size={14} />
                 </button>

@@ -19,7 +19,7 @@
   import { activeEntity } from '#lib/stores/activeEntity';
   import { palette } from '#lib/stores/palette';
   import { dialogs } from '#lib/stores/dialogs';
-  import { closeSession } from '#lib/stores/navigation';
+  import { requestCloseSession } from '#lib/stores/navigation';
   import { isMac } from '#lib/platform';
   import { streamerMode } from '#lib/stores/streamer';
 
@@ -35,7 +35,7 @@
       // The palette is not a dialog, but it covers the session all the same.
       if (get(palette).open) return;
       const active = get(activeEntity);
-      if (get(dialogs).length === 0 && active.kind === 'session') closeSession(active.id);
+      if (get(dialogs).length === 0 && active.kind === 'session') requestCloseSession(active.id);
     } else if (isStreamerChord(e)) {
       e.preventDefault();
       streamerMode.toggle();

@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { commands } from "#lib/bindings";
 import type {
   ContainerListDto,
+  ConfirmationsConfigDto,
   FileEntryDto,
   GeneralConfigDto,
   HostDto,
@@ -453,6 +454,21 @@ export async function saveGeneralConfig(
 ): Promise<void> {
   const res = await commands.saveGeneralConfig(config);
 
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Read the confirmation preferences from the shared config's `[confirmations]` section. */
+export async function loadConfirmationsConfig(): Promise<ConfirmationsConfigDto> {
+  const res = await commands.loadConfirmationsConfig();
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Persist the confirmation preferences to the shared config's `[confirmations]` section. */
+export async function saveConfirmationsConfig(
+  config: ConfirmationsConfigDto,
+): Promise<void> {
+  const res = await commands.saveConfirmationsConfig(config);
   if (res.status === "error") throw new Error(res.error.message);
 }
 

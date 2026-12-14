@@ -9,7 +9,11 @@ async function fresh() {
   const nav = await import('./navigation');
   const { sessions } = await import('./sessions');
   const { activeEntity } = await import('./activeEntity');
-  return { ...nav, sessions, activeEntity };
+  const { confirmationsStore } = await import('./confirmations');
+  // Issue 141: default the confirmation gate off so the close tests exercise the
+  // direct path; the gate tests below flip it on.
+  confirmationsStore.set({ confirmCloseTab: false });
+  return { ...nav, sessions, activeEntity, confirmationsStore };
 }
 
 describe('navigation actions', () => {
@@ -28,19 +32,65 @@ describe('navigation actions', () => {
   });
 
   it('closing the active session removes only it and falls back to the dashboard', async () => {
-    const { spawnSession, closeSession, sessions, activeEntity } = await fresh();
+    const { spawnSession, requestCloseSession, sessions, activeEntity } = await fresh();
     const a = spawnSession('terminal', 'a');
     const b = spawnSession('sftp', 'b'); // b becomes the active session
-    closeSession(b.id);
+    requestCloseSession(b.id);
     expect(get(sessions).map((s) => s.id)).toEqual([a.id]);
     expect(get(activeEntity)).toEqual({ kind: 'dashboard' });
   });
 
   it('closing an inactive session leaves the active entity untouched', async () => {
-    const { spawnSession, closeSession, activeEntity } = await fresh();
+    const { spawnSession, requestCloseSession, activeEntity } = await fresh();
     const a = spawnSession('terminal', 'a');
     const b = spawnSession('sftp', 'b'); // b active
-    closeSession(a.id);
+    requestCloseSession(a.id);
     expect(get(activeEntity)).toEqual({ kind: 'session', id: b.id });
+  });
+
+  it('with confirmations on, a close request only parks the id for the dialog', async () => {
+    const { spawnSession, requestCloseSession, confirmationsStore, pendingCloseSessionId, sessions } =
+      await fresh();
+    confirmationsStore.set({ confirmCloseTab: true });
+    const s = spawnSession('terminal', 'a');
+    requestCloseSession(s.id);
+    expect(get(pendingCloseSessionId)).toBe(s.id);
+    expect(get(sessions).map((x) => x.id)).toEqual([s.id]); // still open
+  });
+
+  it('confirming the dialog runs the parked close', async () => {
+    const {
+      spawnSession,
+      requestCloseSession,
+      confirmCloseSession,
+      confirmationsStore,
+      pendingCloseSessionId,
+      sessions,
+      activeEntity
+    } = await fresh();
+    confirmationsStore.set({ confirmCloseTab: true });
+    const s = spawnSession('terminal', 'a');
+    requestCloseSession(s.id);
+    confirmCloseSession();
+    expect(get(pendingCloseSessionId)).toBeNull();
+    expect(get(sessions)).toHaveLength(0);
+    expect(get(activeEntity)).toEqual({ kind: 'dashboard' });
+  });
+
+  it('cancelling the dialog leaves the session open', async () => {
+    const {
+      spawnSession,
+      requestCloseSession,
+      cancelCloseSession,
+      confirmationsStore,
+      pendingCloseSessionId,
+      sessions
+    } = await fresh();
+    confirmationsStore.set({ confirmCloseTab: true });
+    const s = spawnSession('terminal', 'a');
+    requestCloseSession(s.id);
+    cancelCloseSession();
+    expect(get(pendingCloseSessionId)).toBeNull();
+    expect(get(sessions).map((x) => x.id)).toEqual([s.id]);
   });
 });

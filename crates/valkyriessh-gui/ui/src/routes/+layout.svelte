@@ -18,6 +18,8 @@
   import { lastError, notificationTimeout } from '#lib/stores/notifications';
   import { confirmQuit, handleCloseRequested, quitPrompt } from '#lib/stores/quit';
   import QuitConfirm from '#lib/components/QuitConfirm.svelte';
+  import { pendingCloseSessionId } from '#lib/stores/navigation';
+  import CloseTabConfirm from '#lib/components/CloseTabConfirm.svelte';
 
   let { children } = $props();
 
@@ -88,4 +90,7 @@
 {@render children()}
 {#if $quitPrompt !== null}
   <QuitConfirm summary={$quitPrompt} />
+{/if}
+{#if $pendingCloseSessionId !== null}
+  <CloseTabConfirm hostName={$sessions.find((s) => s.id === $pendingCloseSessionId)?.hostName ?? 'this'} />
 {/if}

@@ -410,7 +410,7 @@ fn map_sftp_event(session_id: SessionId, event: CoreEvent) -> Option<SftpOutboun
                 entries: entries.iter().map(FileEntryDto::from).collect(),
             })
         }
-        CoreEvent::SftpOpDone { result } => {
+        CoreEvent::SftpOpDone { result, transfer_id } => {
             let (ok, error) = match result {
                 Ok(()) => (true, None),
                 Err(message) => (false, Some(message)),
@@ -419,6 +419,7 @@ fn map_sftp_event(session_id: SessionId, event: CoreEvent) -> Option<SftpOutboun
                 session_id,
                 ok,
                 error,
+                transfer_id,
             })
         }
         CoreEvent::SftpDisconnected { reason } => {
@@ -491,7 +492,10 @@ fn map_sftp_event(session_id: SessionId, event: CoreEvent) -> Option<SftpOutboun
 /// Per-session SFTP forwarder (§3.4): drains a tab's dedicated core-event channel,
 /// stamps each event with the tab's `session_id`, and emits the typed IPC event.
 /// Transfer progress is attributed to its owner via `transfer_owner` (the
-/// GUI-allocated transfer id's session). Ends when the core task drops its sender.
+/// GUI-allocated transfer id's session). A finished queued transfer (`SftpOpDone` with
+/// a `transfer_id`) is reported back into the global queue (issue #12), which marks it
+/// done/failed and dispatches the session's next pending item. Ends when the core task
+/// drops its sender.
 pub async fn forward_sftp_events(
     app: AppHandle,
     session_id: SessionId,
@@ -507,6 +511,14 @@ pub async fn forward_sftp_events(
                 .unwrap_or(session_id),
             _ => session_id,
         };
+        // Report queued-transfer outcomes back into the global queue (issue #12). The
+        // mapping is transfer id -> queue item id; unknown ids (plain deletes) are no-ops.
+        if let CoreEvent::SftpOpDone { result, transfer_id: Some(tid) } = &event {
+            let state = app.state::<GuiState>();
+            if let Some(item_id) = state.queue_item_for_transfer(*tid) {
+                state.report_queue_item(item_id, result.as_ref().map_err(|e| e.clone()));
+            }
+        }
         if let Some(outbound) = map_sftp_event(owner, event) {
             outbound.emit(&app);
         }
@@ -695,7 +707,9 @@ mod tests {
 
     #[test]
     fn op_done_flattens_ok_and_error() {
-        match map_sftp_event(1, CoreEvent::SftpOpDone { result: Ok(()) }).unwrap() {
+        match map_sftp_event(1, CoreEvent::SftpOpDone { result: Ok(()), transfer_id: None })
+            .unwrap()
+        {
             SftpOutbound::OpDone(e) => {
                 assert!(e.ok);
                 assert!(e.error.is_none());
@@ -706,6 +720,7 @@ mod tests {
             1,
             CoreEvent::SftpOpDone {
                 result: Err("permission denied".to_string()),
+                transfer_id: Some(9),
             },
         )
         .unwrap()
@@ -713,6 +728,7 @@ mod tests {
             SftpOutbound::OpDone(e) => {
                 assert!(!e.ok);
                 assert_eq!(e.error.as_deref(), Some("permission denied"));
+                assert_eq!(e.transfer_id, Some(9));
             }
             _ => panic!("expected OpDone"),
         }

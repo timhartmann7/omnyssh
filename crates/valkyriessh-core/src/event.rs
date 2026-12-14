@@ -144,7 +144,12 @@ pub enum CoreEvent {
         result: Result<(), String>,
     },
     /// A mutating SFTP operation (delete, mkdir, rename, upload, download) finished.
-    SftpOpDone { result: Result<(), String> },
+    /// `transfer_id` is `Some` when the op came from a queued transfer command, so the
+    /// GUI can resolve which queue entry just finished (issue #12).
+    SftpOpDone {
+        result: Result<(), String>,
+        transfer_id: Option<u64>,
+    },
 
     // -----------------------------------------------------------------------
     // PTY multi-session terminal events

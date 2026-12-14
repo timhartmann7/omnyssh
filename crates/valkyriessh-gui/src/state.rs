@@ -15,6 +15,7 @@ use valkyriessh_core::ssh::client::Host;
 use valkyriessh_core::ssh::pool::PollManager;
 use valkyriessh_core::ssh::pty::PtyManager;
 use valkyriessh_core::ssh::sftp::{SftpCommand, SftpManager};
+use valkyriessh_core::ssh::transfer_queue::{QueueItem, TransferDirection, TransferQueue};
 use valkyriessh_core::ssh::tunnel::TunnelManager;
 
 use crate::dto::{HostDto, TerminalBytes, TunnelStatusDto};
@@ -84,6 +85,12 @@ pub struct GuiState {
     sftp: Mutex<HashMap<SessionId, SftpManager>>,
     /// SFTP progress routing: GUI-allocated transfer id -> owning session (§3.4).
     transfer_owner: Mutex<HashMap<TransferId, SessionId>>,
+    /// Queue routing (issue #12): core transfer id -> queue item id, so `SftpOpDone`
+    /// can report the outcome back into the global transfer queue.
+    queue_item_of_transfer: Mutex<HashMap<TransferId, u64>>,
+    /// Global SFTP transfer queue (issue #12): every upload/download goes through it,
+    /// one active item per session at a time, with retry on failure.
+    pub(crate) queue: Mutex<TransferQueue>,
     /// Monotonic source for GUI-allocated transfer ids (§3.4).
     next_transfer_id: AtomicU64,
     /// One-shot latch so the startup update check fires once, on the frontend's first
@@ -115,7 +122,9 @@ impl GuiState {
             pty: Mutex::new(pty),
             term_channels: Mutex::new(HashMap::new()),
             sftp: Mutex::new(HashMap::new()),
+            queue: Mutex::new(TransferQueue::new()),
             transfer_owner: Mutex::new(HashMap::new()),
+            queue_item_of_transfer: Mutex::new(HashMap::new()),
             next_transfer_id: AtomicU64::new(0),
             update_check_started: AtomicBool::new(false),
             key_setup: Mutex::new(None),
@@ -447,15 +456,153 @@ impl GuiState {
 
     /// Enqueue a command to a live SFTP session. Unknown/closed ids are a no-op
     /// (fire-and-forget, mirroring the core's own model, §3.4).
-    pub fn send_sftp(&self, session_id: SessionId, cmd: SftpCommand) {
-        if let Some(manager) = self
-            .sftp
+    pub fn send_sftp(&self, session_id: SessionId, cmd: SftpCommand) -> bool {
+        self.sftp
             .lock()
             .expect("sftp lock poisoned")
             .get(&session_id)
-        {
-            manager.send(cmd);
+            .is_some_and(|manager| manager.send(cmd))
+    }
+
+    /// Dispatch the active queue item. A closed session or full command channel is
+    /// reported to the queue instead of leaving an item stuck as Active; bounded
+    /// retries then advance the session to its next item.
+    pub fn dispatch_queue_item(&self, mut item: QueueItem, mut transfer_id: TransferId) {
+        loop {
+            let is_directory =
+                item.label.starts_with("upload dir ") || item.label.starts_with("download dir ");
+            let command = match (item.direction, is_directory) {
+                (TransferDirection::Upload, true) => SftpCommand::UploadDir {
+                    local: item.source.clone(),
+                    remote: item.target.clone(),
+                    transfer_id,
+                },
+                (TransferDirection::Upload, false) => SftpCommand::Upload {
+                    local: item.source.clone(),
+                    remote: item.target.clone(),
+                    transfer_id,
+                },
+                (TransferDirection::Download, true) => SftpCommand::DownloadDir {
+                    remote: item.source.clone(),
+                    local: item.target.clone(),
+                    transfer_id,
+                },
+                (TransferDirection::Download, false) => SftpCommand::Download {
+                    remote: item.source.clone(),
+                    local: item.target.clone(),
+                    transfer_id,
+                },
+            };
+            if self.send_sftp(item.session_id, command) {
+                return;
+            }
+            let Some((next_item, next_transfer_id)) = self.report_queue_item(
+                item.id,
+                Err("SFTP session is closed or its command queue is full".into()),
+            ) else {
+                return;
+            };
+            item = next_item;
+            transfer_id = next_transfer_id;
         }
+    }
+
+    /// Snapshot of every queued/active/finished transfer for the queue UI.
+    pub fn transfer_queue_items(&self) -> Vec<QueueItem> {
+        self.queue
+            .lock()
+            .expect("queue lock poisoned")
+            .items()
+            .to_vec()
+    }
+
+    /// Manually retry a cancelled transfer (issue #12). Returns false for unknown
+    /// ids or items that are not cancelled.
+    pub fn retry_transfer(&self, id: u64) -> bool {
+        self.queue.lock().expect("queue lock poisoned").retry(id)
+    }
+
+    /// Remove finished transfers from the queue history (issue #12).
+    pub fn clear_finished_transfers(&self) {
+        self.queue
+            .lock()
+            .expect("queue lock poisoned")
+            .clear_finished();
+    }
+
+    /// Remember which core transfer id belongs to which queue item (issue #12), so a
+    /// `SftpOpDone` carrying that transfer id can report the outcome back into the
+    /// queue and let it advance.
+    pub fn register_queue_item(&self, item_id: u64, transfer_id: TransferId) {
+        self.queue_item_of_transfer
+            .lock()
+            .expect("queue_item_of_transfer lock poisoned")
+            .insert(transfer_id, item_id);
+    }
+
+    /// The queue item a finished core transfer belongs to (issue #12).
+    pub fn queue_item_for_transfer(&self, transfer_id: TransferId) -> Option<u64> {
+        self.queue_item_of_transfer
+            .lock()
+            .expect("queue_item_of_transfer lock poisoned")
+            .get(&transfer_id)
+            .copied()
+    }
+
+    /// The core transfer id of a queue item, for re-dispatch after a manual retry.
+    pub fn transfer_for_queue_item(&self, item_id: u64) -> Option<TransferId> {
+        self.queue_item_of_transfer
+            .lock()
+            .expect("queue_item_of_transfer lock poisoned")
+            .iter()
+            .find(|(_, id)| **id == item_id)
+            .map(|(tid, _)| *tid)
+    }
+
+    /// Cancel one queue item (user cancel); active items become `Cancelled`, queued
+    /// ones are dropped. Returns false for unknown/finished ids.
+    pub fn cancel_queue_item(&self, item_id: u64) -> bool {
+        self.queue
+            .lock()
+            .expect("queue lock poisoned")
+            .cancel(item_id)
+    }
+
+    /// Report the outcome of a finished transfer back into the queue (issue #12):
+    /// `Ok` marks it done, `Err` retries it within its budget. The queue then activates
+    /// the session's next pending item so transfers keep flowing without user action.
+    pub fn report_queue_item(
+        &self,
+        item_id: u64,
+        result: Result<(), String>,
+    ) -> Option<(QueueItem, TransferId)> {
+        let mut queue = self.queue.lock().expect("queue lock poisoned");
+        // Remember the session before reporting: after `report` the item may be Done or
+        // Cancelled and no longer locatable by id alone.
+        let session_id = queue
+            .items()
+            .iter()
+            .find(|i| i.id == item_id)
+            .map(|i| i.session_id);
+        queue.report(item_id, result);
+        // Keep the session's queue moving: dispatch its next pending item (a failed
+        // item with retries left is pending again; a Done/Cancelled slot is free).
+        let sid = session_id?;
+        let next_id = queue.activate_next(sid)?;
+        let item = queue
+            .items()
+            .iter()
+            .find(|item| item.id == next_id)?
+            .clone();
+        let transfer_id = self
+            .queue_item_of_transfer
+            .lock()
+            .expect("queue_item_of_transfer lock poisoned")
+            .iter()
+            .find_map(|(transfer_id, mapped_item)| {
+                (*mapped_item == next_id).then_some(*transfer_id)
+            })?;
+        Some((item, transfer_id))
     }
 
     /// Cancel the transfer a live SFTP session is running; unknown ids are a no-op.
@@ -505,6 +652,17 @@ impl GuiState {
             .lock()
             .expect("transfer_owner lock poisoned")
             .retain(|_, owner| *owner != session_id);
+        // Cancel this session's queued transfers (issue #12). report() on a cancelled
+        // id is a no-op, so the in-flight task can finish without panicking.
+        let mut queue = self.queue.lock().expect("queue lock poisoned");
+        let ids: Vec<u64> = queue
+            .items_for_session(session_id)
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        for id in ids {
+            queue.cancel(id);
+        }
     }
 }
 

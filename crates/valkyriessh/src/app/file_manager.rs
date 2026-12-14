@@ -652,7 +652,12 @@ impl App {
                 } else {
                     Err(errors.join("; "))
                 };
-                let _ = tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: None,
+                    })
+                    .await;
             });
         }
     }
@@ -676,7 +681,12 @@ impl App {
                 let result = tokio::fs::create_dir(&new_path)
                     .await
                     .map_err(|e| e.to_string());
-                let _ = tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: None,
+                    })
+                    .await;
             });
         }
     }
@@ -712,7 +722,12 @@ impl App {
                 let result = tokio::fs::rename(&old_path, &new_path)
                     .await
                     .map_err(|e| e.to_string());
-                let _ = tx.send(CoreEvent::SftpOpDone { result }).await;
+                let _ = tx
+                    .send(CoreEvent::SftpOpDone {
+                        result,
+                        transfer_id: None,
+                    })
+                    .await;
             });
         }
     }
@@ -1377,7 +1392,10 @@ mod tests {
 
     async fn done(app: &mut App, result: Result<(), &str>) {
         let result = result.map_err(String::from);
-        let event = CoreEvent::SftpOpDone { result };
+        let event = CoreEvent::SftpOpDone {
+            result,
+            transfer_id: None,
+        };
         app.handle_core_event(event, None).await.unwrap();
     }
 

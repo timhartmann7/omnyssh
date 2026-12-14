@@ -102,7 +102,8 @@ pub struct SftpDirListed {
 }
 
 /// A mutating SFTP op (upload/download/mkdir/rename/delete) finished (tech-gui.md
-/// §4.3). The core's `Result<(), String>` is flattened to `ok` + an optional `error`.
+/// §4.3). The core's `Result<(), String>` is flattened to `ok` + an optional `error`;
+/// `transfer_id` resolves which queued transfer the op belongs to (issue #12).
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 pub struct SftpOpDone {
@@ -110,6 +111,8 @@ pub struct SftpOpDone {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_id: Option<u64>,
 }
 
 /// An SFTP operation reported a failure (tech-gui.md §4.3). The core emits this on a

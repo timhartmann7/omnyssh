@@ -1254,7 +1254,7 @@ impl App {
                 self.finish_external_edit(remote_path, local_path, result);
             }
 
-            CoreEvent::SftpOpDone { result } => {
+            CoreEvent::SftpOpDone { result, .. } => {
                 // External-edit download finished. Keep the logical operation pending if
                 // opening the editor started a follow-up upload; otherwise account for the
                 // completed download just like any other queued operation.

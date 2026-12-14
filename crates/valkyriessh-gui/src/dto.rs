@@ -14,6 +14,7 @@ use valkyriessh_core::ssh::client::{
 };
 use valkyriessh_core::ssh::key_setup::KeySetupStep;
 use valkyriessh_core::ssh::sftp::FileEntry;
+use valkyriessh_core::ssh::transfer_queue::{QueueItem, TransferDirection};
 use valkyriessh_core::ssh::tunnel::{LocalForward, TunnelStatus};
 use valkyriessh_core::update::UpdateInfo;
 
@@ -720,6 +721,47 @@ impl From<KeySetupStep> for KeySetupStepDto {
     }
 }
 
+/// Wire shape of one transfer-queue item (issue #12). `specta::Type` so the TS
+/// binding regenerates; direction and state map to plain lowercase strings.
+#[derive(Serialize, Deserialize, Debug, Clone, specta::Type)]
+pub struct TransferQueueItemDto {
+    pub id: u64,
+    pub session_id: u64,
+    pub label: String,
+    pub direction: String,
+    /// Source path (remote for downloads, local for uploads).
+    pub source: String,
+    /// Destination path (local for downloads, remote for uploads).
+    pub target: String,
+    /// `queued` | `active` | `done` | `failed` | `cancelled`.
+    pub state: String,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub last_error: Option<String>,
+}
+
+impl From<&QueueItem> for TransferQueueItemDto {
+    fn from(i: &QueueItem) -> Self {
+        Self {
+            id: i.id,
+            session_id: i.session_id,
+            label: i.label.clone(),
+            direction: match i.direction {
+                TransferDirection::Upload => "upload".to_string(),
+                TransferDirection::Download => "download".to_string(),
+            },
+            source: i.source.clone(),
+            target: i.target.clone(),
+            state: serde_json::to_value(i.state)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| format!("{:?}", i.state).to_lowercase()),
+            attempt: i.attempt,
+            max_attempts: i.max_attempts,
+            last_error: i.last_error.clone(),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

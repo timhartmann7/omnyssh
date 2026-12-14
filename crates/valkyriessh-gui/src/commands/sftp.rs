@@ -15,9 +15,11 @@ use valkyriessh_core::ssh::sftp::{
     list_local_dir as core_list_local_dir, local_roots,
     preview_local_file as core_preview_local_file, SftpCommand, SftpManager,
 };
+use valkyriessh_core::ssh::transfer_queue::TransferDirection;
 
 use crate::bridge;
 use crate::dto::FileEntryDto;
+use crate::dto::TransferQueueItemDto;
 use crate::error::CommandError;
 use crate::state::GuiState;
 
@@ -73,6 +75,49 @@ pub fn sftp_list(
     Ok(())
 }
 
+/// Enqueue a transfer in the global queue (issue #12), map its core transfer id back to
+/// the queue item so `SftpOpDone` can report the outcome, and dispatch it when the
+/// session's active slot is free. Returns the queue item id.
+fn enqueue_transfer(
+    state: &GuiState,
+    session_id: u64,
+    label: String,
+    direction: TransferDirection,
+    source: String,
+    target: String,
+) -> Result<u64, CommandError> {
+    // The core transfer id is allocated first so the queue item can carry it; both the
+    // progress events and the final `SftpOpDone` resolve through this mapping.
+    let transfer_id = state.next_transfer(session_id);
+    let item_id = {
+        let mut queue = state.queue.lock().expect("queue lock poisoned");
+        let item_id = queue.enqueue(session_id, label, direction, source, target);
+        // Register the transfer mapping before releasing the queue lock. This prevents
+        // another concurrent enqueue from activating an item before it can be routed.
+        state.register_queue_item(item_id, transfer_id);
+        item_id
+    };
+    // Only the caller that successfully activates an item dispatches it, and it uses
+    // the transfer id belonging to that exact queue item (not necessarily this request).
+    let active = {
+        let mut queue = state.queue.lock().expect("queue lock poisoned");
+        queue.activate_next(session_id)
+    };
+    if let Some(active_id) = active {
+        let active_item = state
+            .transfer_queue_items()
+            .into_iter()
+            .find(|item| item.id == active_id);
+        if let (Some(active_item), Some(active_transfer_id)) =
+            (active_item, state.transfer_for_queue_item(active_id))
+        {
+            // Dispatch the activated item, not the request that happened to win the
+            // race to activate it.
+            state.dispatch_queue_item(active_item, active_transfer_id);
+        }
+    }
+    Ok(item_id)
+}
 /// Upload a local file or folder to a remote path (tech-gui.md §4.2). Allocates a
 /// transfer id owned by this session so `transfer-progress` routes back to the tab
 /// (§3.4).
@@ -84,15 +129,14 @@ pub fn sftp_upload(
     local: String,
     remote: String,
 ) -> Result<(), CommandError> {
-    let transfer_id = state.next_transfer(session_id);
-    state.send_sftp(
+    enqueue_transfer(
+        &state,
         session_id,
-        SftpCommand::Upload {
-            local,
-            remote,
-            transfer_id,
-        },
-    );
+        format!("upload {local}"),
+        TransferDirection::Upload,
+        local.clone(),
+        remote.clone(),
+    )?;
     Ok(())
 }
 
@@ -108,15 +152,14 @@ pub fn sftp_download(
     local: String,
     remote: String,
 ) -> Result<(), CommandError> {
-    let transfer_id = state.next_transfer(session_id);
-    state.send_sftp(
+    enqueue_transfer(
+        &state,
         session_id,
-        SftpCommand::Download {
-            remote,
-            local,
-            transfer_id,
-        },
-    );
+        format!("download {remote}"),
+        TransferDirection::Download,
+        remote.clone(),
+        local.clone(),
+    )?;
     Ok(())
 }
 ///Cancel a file/dir transfer
@@ -127,10 +170,71 @@ pub fn sftp_cancel_transfer(
     session_id: u64,
     transfer_id: u64,
 ) -> Result<(), CommandError> {
+    // Cancel the queue item too so it leaves the pending pool; an already-active item
+    // becomes `Cancelled` and its late `SftpOpDone` is a no-op for the queue.
+    if let Some(item_id) = state.queue_item_for_transfer(transfer_id) {
+        state.cancel_queue_item(item_id);
+    }
     state.send_sftp(session_id, SftpCommand::CancelTransfer { transfer_id });
     Ok(())
 }
 
+/// The global transfer queue snapshot (issue #12): every queued/running/finished
+/// transfer across all SFTP sessions, active first.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_list(state: State<'_, GuiState>) -> Vec<TransferQueueItemDto> {
+    state
+        .transfer_queue_items()
+        .iter()
+        .map(TransferQueueItemDto::from)
+        .collect()
+}
+
+/// Retry a cancelled transfer (issue #12): resets its attempt budget and puts it back
+/// in its session's pending pool, where `activate_next` picks it up again.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_retry(state: State<'_, GuiState>, id: u64) -> Result<(), CommandError> {
+    if !state.retry_transfer(id) {
+        return Err(CommandError {
+            message: format!("transfer {id} is not retryable"),
+        });
+    }
+    // If its session slot is free, dispatch immediately so progress resumes at once.
+    let item = state
+        .transfer_queue_items()
+        .into_iter()
+        .find(|i| i.id == id);
+    if let Some(item) = item {
+        let active = {
+            let mut queue = state.queue.lock().expect("queue lock poisoned");
+            queue.activate_next(item.session_id)
+        };
+        if let Some(active_id) = active {
+            let active_item = state
+                .transfer_queue_items()
+                .into_iter()
+                .find(|entry| entry.id == active_id);
+            if let (Some(active_item), Some(transfer_id)) =
+                (active_item, state.transfer_for_queue_item(active_id))
+            {
+                // Dispatch the item that was actually activated; another pending item
+                // may precede the one the user manually retried.
+                state.dispatch_queue_item(active_item, transfer_id);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove finished transfers from the queue history (issue #12).
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_queue_clear(state: State<'_, GuiState>) -> Result<(), CommandError> {
+    state.clear_finished_transfers();
+    Ok(())
+}
 #[tauri::command]
 #[specta::specta]
 pub fn sftp_upload_dir(
@@ -139,17 +243,14 @@ pub fn sftp_upload_dir(
     local: String,
     remote: String,
 ) -> Result<(), CommandError> {
-    let transfer_id = state.next_transfer(session_id);
-
-    state.send_sftp(
+    enqueue_transfer(
+        &state,
         session_id,
-        SftpCommand::UploadDir {
-            local,
-            remote,
-            transfer_id,
-        },
-    );
-
+        format!("upload dir {local}"),
+        TransferDirection::Upload,
+        local.clone(),
+        remote.clone(),
+    )?;
     Ok(())
 }
 
@@ -161,17 +262,14 @@ pub fn sftp_download_dir(
     remote: String,
     local: String,
 ) -> Result<(), CommandError> {
-    let transfer_id = state.next_transfer(session_id);
-
-    state.send_sftp(
+    enqueue_transfer(
+        &state,
         session_id,
-        SftpCommand::DownloadDir {
-            remote,
-            local,
-            transfer_id,
-        },
-    );
-
+        format!("download dir {remote}"),
+        TransferDirection::Download,
+        remote.clone(),
+        local.clone(),
+    )?;
     Ok(())
 }
 
@@ -477,15 +575,19 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
             editor
         };
 
-        let mut parts = editor.split_whitespace();
+        let mut parts = shell_words::split(&editor)
+            .map_err(|error| CommandError {
+                message: format!("Invalid external editor command: {error}"),
+            })?
+            .into_iter();
         let program = parts.next().ok_or_else(|| CommandError {
             message: "External editor is empty".into(),
         })?;
 
-        let mut args: Vec<String> = parts.map(str::to_string).collect();
+        let mut args: Vec<String> = parts.collect();
 
         // Make common GUI editors block automatically.
-        match program {
+        match program.as_str() {
             "zed" => {
                 if !args.iter().any(|a| a == "--wait") {
                     args.push("--wait".into());
@@ -509,7 +611,7 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
 
         let terminal_editors = ["nano", "vim", "nvim", "hx", "helix", "kak", "fresh"];
 
-        let is_terminal = terminal_editors.contains(&program);
+        let is_terminal = terminal_editors.contains(&program.as_str());
 
         let status = if is_terminal {
             #[cfg(target_os = "linux")]

@@ -18,4 +18,5 @@ pub mod pty;
 pub mod services;
 pub mod session;
 pub mod sftp;
+pub mod transfer_queue;
 pub mod tunnel;

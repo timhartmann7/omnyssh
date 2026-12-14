@@ -427,6 +427,15 @@ export async function answerPassword(
   if (res.status === "error") throw new Error(res.error.message);
 }
 
+/** Answer a keyboard-interactive challenge (#47); `null` cancels the login. */
+export async function answerKbdChallenge(
+  requestId: number,
+  answer: string | null,
+): Promise<void> {
+  const res = await commands.answerKbdChallenge(requestId, answer);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
 export type HostKeyDecision = "trust_save" | "trust_once" | "reject";
 
 /** Answer an unknown SSH host-key verification prompt. */

@@ -89,8 +89,14 @@ fn refusing_agent(home: &std::path::Path) {
 #[derive(Clone, Default)]
 struct Server {
     password_method: bool,
-    /// Keyboard-interactive, with this prompt; `None` for not offered.
-    kbd_prompt: Option<&'static str>,
+    /// Keyboard-interactive prompts, one per round; empty for not offered.
+    kbd_prompts: Vec<&'static str>,
+    /// The answers that get a connection in, one per round.
+    kbd_accept: Vec<String>,
+    /// Prompts issued on this connection so far (a fresh clone per connection).
+    kbd_round: usize,
+    /// Answers seen on this connection so far.
+    kbd_seen: Vec<String>,
     connections: Arc<AtomicUsize>,
     /// Password-method requests, whether the method is on or not.
     password_tries: Arc<AtomicUsize>,
@@ -116,10 +122,21 @@ impl server::Handler for Server {
         _submethods: &str,
         response: Option<Response<'a>>,
     ) -> Result<Auth, Self::Error> {
-        let Some(prompt) = self.kbd_prompt else {
+        if self.kbd_prompts.is_empty() {
             return Ok(Auth::reject());
-        };
+        }
         let Some(response) = response else {
+            // A fresh exchange asks from the start again, as sshd does when a
+            // login is retried on a connection that already ran its rounds.
+            if self.kbd_round >= self.kbd_prompts.len() {
+                self.kbd_round = 0;
+                self.kbd_seen.clear();
+            }
+            // First ask of this connection: offer the opening prompt.
+            let Some(&prompt) = self.kbd_prompts.get(self.kbd_round) else {
+                return Ok(Auth::reject());
+            };
+            self.kbd_round += 1;
             return Ok(Auth::Partial {
                 name: "".into(),
                 instructions: "".into(),
@@ -129,9 +146,22 @@ impl server::Handler for Server {
         let answers: Vec<String> = response
             .map(|a| String::from_utf8_lossy(&a).into_owned())
             .collect();
-        let accepted = answers == [PASSWORD];
-        self.kbd_answers.lock().unwrap().extend(answers);
-        Ok(if accepted {
+        self.kbd_answers.lock().unwrap().extend(answers.clone());
+        self.kbd_seen.extend(answers);
+        if self.kbd_round < self.kbd_prompts.len() {
+            // More rounds to come: ask the next prompt.
+            let Some(&prompt) = self.kbd_prompts.get(self.kbd_round) else {
+                return Ok(Auth::reject());
+            };
+            self.kbd_round += 1;
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![(prompt.into(), false)].into(),
+            });
+        }
+        // Last round answered: judge everything this connection sent.
+        Ok(if self.kbd_seen == self.kbd_accept {
             Auth::Accept
         } else {
             Auth::reject()
@@ -214,7 +244,8 @@ fn host(name: &str, addr: SocketAddr, password: Option<&str>) -> Host {
 async fn a_saved_password_gets_in_by_keyboard_interactive() {
     isolate_home();
     let server = Server {
-        kbd_prompt: Some("Password: "),
+        kbd_prompts: vec!["Password: "],
+        kbd_accept: vec![PASSWORD.to_string()],
         ..Server::default()
     };
     let addr = serve(server.clone()).await;
@@ -265,7 +296,8 @@ async fn a_refused_password_is_sent_once_per_login() {
 async fn a_code_prompt_never_gets_the_password() {
     isolate_home();
     let server = Server {
-        kbd_prompt: Some("Verification code: "),
+        kbd_prompts: vec!["Verification code: "],
+        kbd_accept: vec![PASSWORD.to_string()],
         ..Server::default()
     };
     let addr = serve(server.clone()).await;
@@ -283,6 +315,71 @@ async fn a_code_prompt_never_gets_the_password() {
             .iter()
             .any(|a| a == PASSWORD),
         "the password went to a code prompt"
+    );
+}
+
+/// A keyboard-interactive login that asks for a code after the password (#47):
+/// the challenge reaches the frontend with the server's own text, verbatim, and
+/// the code typed there gets the connection in.
+#[tokio::test]
+async fn a_code_challenge_is_asked_of_the_frontend_verbatim() {
+    isolate_home();
+    let code = "647382";
+    let server = Server {
+        kbd_prompts: vec!["Password: ", "Verification code: "],
+        kbd_accept: vec![PASSWORD.to_string(), code.to_string()],
+        ..Server::default()
+    };
+    let addr = serve(server.clone()).await;
+
+    // A frontend standing in for the GUI: registers the challenge channel and
+    // answers what arrives, keeping the text it was shown.
+    let (tx, mut rx) = mpsc::channel::<CoreEvent>(256);
+    valkyriessh_core::ssh::password::register_challenge_prompter(tx.clone());
+    let asked = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+    let recorder = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let CoreEvent::KbdChallengeRequired {
+                request_id,
+                host_name,
+                prompt,
+                echo,
+                ..
+            } = event
+            {
+                // The prompter is process-wide: a challenge from another test's
+                // login lands here too. Cancel it so that login refuses at once
+                // instead of waiting on an answer meant for another screen.
+                if host_name != "2fa" {
+                    let _ = valkyriessh_core::ssh::password::answer_kbd_challenge(
+                        request_id,
+                        None,
+                    );
+                    continue;
+                }
+                recorder.lock().unwrap().push((prompt, echo));
+                let _ = valkyriessh_core::ssh::password::answer_kbd_challenge(
+                    request_id,
+                    Some(code.to_string()),
+                );
+            }
+        }
+    });
+
+    SshSession::connect(&host("2fa", addr, Some(PASSWORD)))
+        .await
+        .expect("the typed code got it in");
+
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![("Verification code: ".to_string(), false)],
+        "the challenge text must arrive verbatim, with the server's echo flag"
+    );
+    assert_eq!(
+        *server.kbd_answers.lock().unwrap(),
+        vec![PASSWORD.to_string(), code.to_string()],
+        "the password went to the password prompt and the code to the challenge"
     );
 }
 
@@ -366,7 +463,8 @@ async fn screen_contains(pty: &PtyManager, id: u64, text: &str) -> bool {
 async fn a_terminal_asks_for_the_password_in_the_tab() {
     isolate_home();
     let server = Server {
-        kbd_prompt: Some("Password: "),
+        kbd_prompts: vec!["Password: "],
+        kbd_accept: vec![PASSWORD.to_string()],
         ..Server::default()
     };
     let addr = serve(server.clone()).await;

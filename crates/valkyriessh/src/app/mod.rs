@@ -1012,6 +1012,16 @@ impl App {
                 });
             }
 
+            // Keyboard-interactive challenges (#47) go only to frontends that
+            // registered a challenge prompter; this one registers none, so the
+            // event cannot arrive — cancel should one ever, rather than leave
+            // the login waiting on an answer no screen will give.
+            CoreEvent::KbdChallengeRequired { request_id, .. } => {
+                let _ = valkyriessh_core::ssh::password::answer_kbd_challenge(request_id, None);
+                self.view.status_message =
+                    Some("A verification code was asked for; the login was cancelled.".into());
+            }
+
             CoreEvent::HostKeyVerificationRequired {
                 request_id,
                 host,

@@ -239,6 +239,21 @@ pub struct PasswordRequired {
     pub new_host_key: Option<String>,
 }
 
+/// A connection's keyboard-interactive login asked for something other than the
+/// password — typically a one-time code (issue #47). Answered with
+/// `answer_kbd_challenge`; `prompt` is the server's own text, shown verbatim, and
+/// `echo` says whether what is typed comes back on screen. Several may arrive in
+/// a row: the server may ask more than one challenge before deciding.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct KbdChallengeRequired {
+    pub request_id: u64,
+    pub host_name: String,
+    pub login: String,
+    pub prompt: String,
+    pub echo: bool,
+}
+
 /// An unknown SSH host key was presented during handshake and requires explicit
 /// user trust confirmation before authentication proceeds.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]

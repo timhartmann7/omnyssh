@@ -7,6 +7,7 @@ import type {
   FilePreview,
   HostDto,
   HostKeyVerificationRequired,
+  KbdChallengeRequired,
   KeyPassphraseRequired,
   KeySetupComplete,
   KeySetupFailed,
@@ -195,7 +196,13 @@ export function applyKeyPassphraseRequired(payload: KeyPassphraseRequired): void
 
 // A login waiting for its password (tech-gui.md §4.3); answered by `answer_password`.
 export function applyPasswordRequired(payload: PasswordRequired): void {
-  passwordQueue.update((queue) => [...queue, payload]);
+  passwordQueue.update((queue) => [...queue, { kind: 'password', ...payload }]);
+}
+
+// A keyboard-interactive challenge (#47), with the server's own text; answered
+// by `answer_kbd_challenge`. Several may queue up: the server may ask more than one.
+export function applyKbdChallengeRequired(payload: KbdChallengeRequired): void {
+  passwordQueue.update((queue) => [...queue, { kind: 'challenge', ...payload }]);
 }
 
 // An unknown SSH host key awaiting explicit user confirmation (issue 3).

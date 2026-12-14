@@ -32,6 +32,19 @@ pub fn answer_password(request_id: u64, password: Option<String>) -> Result<(), 
     })
 }
 
+/// Answer the `kbd-challenge-required` prompt `request_id` (#47): the code, or
+/// other answer, to send to the server, or `null` to cancel that login. The
+/// server's own prompt text was shown verbatim; only the answer crosses inbound.
+#[tauri::command]
+#[specta::specta]
+pub fn answer_kbd_challenge(request_id: u64, answer: Option<String>) -> Result<(), CommandError> {
+    valkyriessh_core::ssh::password::answer_kbd_challenge(request_id, answer).map_err(|e| {
+        CommandError {
+            message: e.to_string(),
+        }
+    })
+}
+
 /// Answer an unknown SSH host-key verification prompt (`trust_save`, `trust_once`, or `reject`).
 #[tauri::command]
 #[specta::specta]

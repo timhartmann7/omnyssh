@@ -632,6 +632,19 @@ async answerPassword(requestId: number, password: string | null) : Promise<Resul
 }
 },
 /**
+ * Answer the `kbd-challenge-required` prompt `request_id` (#47): the code, or
+ * other answer, to send to the server, or `null` to cancel that login. The
+ * server's own prompt text was shown verbatim; only the answer crosses inbound.
+ */
+async answerKbdChallenge(requestId: number, answer: string | null) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("answer_kbd_challenge", { requestId, answer }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Answer an unknown SSH host-key verification prompt (`trust_save`, `trust_once`, or `reject`).
  */
 async answerHostKey(requestId: number, decision: string) : Promise<Result<null, CommandError>> {
@@ -796,6 +809,7 @@ fileWriteDone: FileWriteDone,
 hostKeyVerificationRequired: HostKeyVerificationRequired,
 hostStatusChanged: HostStatusChanged,
 hostsLoaded: HostsLoaded,
+kbdChallengeRequired: KbdChallengeRequired,
 keyPassphraseRequired: KeyPassphraseRequired,
 keySetupComplete: KeySetupComplete,
 keySetupFailed: KeySetupFailed,
@@ -823,6 +837,7 @@ fileWriteDone: "file-write-done",
 hostKeyVerificationRequired: "host-key-verification-required",
 hostStatusChanged: "host-status-changed",
 hostsLoaded: "hosts-loaded",
+kbdChallengeRequired: "kbd-challenge-required",
 keyPassphraseRequired: "key-passphrase-required",
 keySetupComplete: "key-setup-complete",
 keySetupFailed: "key-setup-failed",
@@ -925,6 +940,14 @@ export type HostStatusChanged = { hostName: string; status: ConnectionStatusDto 
  * cache; the bridge does not map `HostsLoaded` (tech-gui.md §3.4).
  */
 export type HostsLoaded = HostDto[]
+/**
+ * A connection's keyboard-interactive login asked for something other than the
+ * password — typically a one-time code (issue #47). Answered with
+ * `answer_kbd_challenge`; `prompt` is the server's own text, shown verbatim, and
+ * `echo` says whether what is typed comes back on screen. Several may arrive in
+ * a row: the server may ask more than one challenge before deciding.
+ */
+export type KbdChallengeRequired = { requestId: number; hostName: string; login: string; prompt: string; echo: boolean }
 /**
  * A private key is encrypted and no passphrase is cached yet. Frontends prompt
  * once per key path; the passphrase never crosses back out of the backend.

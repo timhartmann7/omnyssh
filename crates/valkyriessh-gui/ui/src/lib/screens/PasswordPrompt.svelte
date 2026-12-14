@@ -1,13 +1,16 @@
 <script lang="ts">
-  // Asks for the login password a connection waits on (tech-gui.md §4.2). The
-  // server checks it; a refused one comes back as a new prompt marked `retry`.
-  // The password is dropped here as soon as it is sent.
+  // Asks for the login password a connection waits on (tech-gui.md §4.2), or —
+  // for a keyboard-interactive challenge (#47) — whatever the server asked for,
+  // with its own prompt text shown verbatim. The server checks the answer; a
+  // refused password comes back as a new prompt marked `retry`, and a server may
+  // ask several challenges in a row, each arriving as its own prompt. Both are
+  // dropped here as soon as they are sent.
   import Modal from '#lib/components/Modal.svelte';
   import { Button, Icon } from '#lib/theme';
   import { displayLogin, passwordPrompt, settlePassword } from '#lib/stores/password';
   import { streamerMode } from '#lib/stores/streamer';
   import { lastError } from '#lib/stores/notifications';
-  import { answerPassword } from '#lib/ipc/commands';
+  import { answerKbdChallenge, answerPassword } from '#lib/ipc/commands';
 
   let password = $state('');
   let input = $state<HTMLInputElement>();
@@ -39,15 +42,21 @@
   });
 
   async function answer(secret: string | null): Promise<void> {
-    const id = requestId;
-    if (id === undefined) return;
+    const prompt = $passwordPrompt;
+    if (prompt === null) return;
     password = '';
     // Settled first either way: the answer goes once. A login that stopped
     // waiting (it gives up after a few minutes) refuses it; say so, or a typed
-    // password would vanish without a word.
-    settlePassword(id);
-    await answerPassword(id, secret).catch(() =>
-      lastError.set('That login stopped waiting for a password. Open it again.')
+    // answer would vanish without a word.
+    settlePassword(prompt.requestId);
+    const challenge = prompt.kind === 'challenge';
+    const send = challenge ? answerKbdChallenge : answerPassword;
+    await send(prompt.requestId, secret).catch(() =>
+      lastError.set(
+        challenge
+          ? 'That login stopped waiting for the code. Open it again.'
+          : 'That login stopped waiting for a password. Open it again.'
+      )
     );
   }
 
@@ -82,28 +91,37 @@
         </p>
       </div>
       <label class="block space-y-1 text-xs font-medium text-muted">
-        <span>Password</span>
+        {#if prompt.kind === 'challenge'}
+          <!-- The server's own text, exactly as it sent it (#47). -->
+          <span class="break-all whitespace-pre-wrap">{prompt.prompt}</span>
+        {:else}
+          <span>Password</span>
+        {/if}
         <input
-          type="password"
+          type={prompt.kind === 'challenge' && prompt.echo ? 'text' : 'password'}
           bind:this={input}
           bind:value={password}
           class={field}
           autocomplete="off"
         />
       </label>
-      <p class="text-xs text-faint">
-        Kept in memory until you quit ValkyrieSSH, never written to disk.
-      </p>
-      {#if prompt.retry}
-        <p class="text-xs text-status-crit">Permission denied, please try again.</p>
-      {:else if prompt.newHostKey}
-        <p class="break-all text-xs text-status-warn">
-          First connection to this server. Its host key was recorded: {prompt.newHostKey}
+      {#if prompt.kind === 'password'}
+        <p class="text-xs text-faint">
+          Kept in memory until you quit ValkyrieSSH, never written to disk.
         </p>
+        {#if prompt.retry}
+          <p class="text-xs text-status-crit">Permission denied, please try again.</p>
+        {:else if prompt.newHostKey}
+          <p class="break-all text-xs text-status-warn">
+            First connection to this server. Its host key was recorded: {prompt.newHostKey}
+          </p>
+        {/if}
       {/if}
       <div class="flex justify-end gap-2">
         <Button variant="ghost" type="button" onclick={() => void answer(null)}>Cancel</Button>
-        <Button variant="primary" type="submit" disabled={!password}>Log in</Button>
+        <Button variant="primary" type="submit" disabled={!password}>
+          {prompt.kind === 'challenge' ? 'Submit' : 'Log in'}
+        </Button>
       </div>
     </form>
   </Modal>

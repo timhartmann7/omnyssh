@@ -6,7 +6,7 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **OSC 52 clipboard support**, and Windows polish.
+> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & previewable directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **OSC 52 clipboard support**, and Windows polish.
 
 <img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
@@ -56,8 +56,10 @@ No account, no login screen, no telemetry. The app opens with an empty dashboard
 
 You add a server once. After that it sits on the dashboard as a card with live CPU, RAM and disk, uptime, distro, the top processes eating your CPU, and a badge for what runs on it. One click on `sh` drops you into a real PTY terminal. One click on `files` opens a two panel SFTP browser. Ten servers fit on one screen and refresh on their own.
 
-### Live dashboard, charts & alerts
+### Live dashboard, charts, containers & systemd
 Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidia-smi`) bars, uptime, OS version, top processes, environment/safety badges (`PROD`, `STAGING`, `DEV`, `RO`), and a Docker badge showing how many containers are up. Bars turn yellow, then red, so a sick server is obvious from across the room — and each host card has:
+- **Docker & Podman container manager:** Auto-detects Docker or Podman over SSH (no server agent), lists and filters containers (`All`, `Running`, `Stopped`, `Unhealthy`), supports confirmed Start/Stop/Restart, and shows searchable bounded logs.
+- **systemd service controls & journal viewer:** Lists `systemctl` services with search and a **Failed only** filter, supports confirmed Start/Stop/Restart, and opens a severity-filtered bounded `journalctl` log viewer.
 - **Per-host alert thresholds & Ignore toggles** (so an AI server intentionally holding 94% VRAM doesn't stay red).
 - **Historical metric charts (`1h` / `24h` / `7d`) & desktop alerts** with min/avg/max summaries, threshold bands, hysteresis, cooldown, recovery notifications, per-host mute, and a local alert history — zero telemetry or cloud upload.
 - Tag grouping, sorting, and drag-and-drop card ordering in the desktop app.
@@ -65,11 +67,11 @@ Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidi
 ### Split-pane terminals, reconnect & `tmux`
 Full GPU-accelerated (WebGL with automatic DOM fallback) PTY sessions with:
 - **Split-pane workspaces:** switch seamlessly between **1×1**, **1×2 (side-by-side)**, **2×1 (stacked)**, and **2×2 (grid)** layouts without dropping or reconnecting active sessions, with drag-to-resize dividers, per-pane host/tab pickers, and an opt-in **Broadcast input** toggle (off by default, with a prominent status banner when active).
-- **Reconnect & optional `tmux` reattachment:** disconnected, failed, or restored tabs stay readable and offer one-click **Reconnect** or **Reconnect + tmux** (safely attaching or creating a named `tmux` session). Terminal tabs restore across restarts in a disconnected state and never silently auto-connect.
+- **Reconnect & optional `tmux` reattachment:** disconnected, failed, or restored tabs stay readable and offer one-click **Reconnect** or **Reconnect + tmux** (safely attaching or creating a named `tmux` session). You can also set a **Default tmux session** per host in the Host Editor so terminals attach automatically and survive app restarts. Terminal tabs restore across restarts in a disconnected state and never silently auto-connect.
 - **OSC 52 clipboard support:** remote TUI apps over SSH (`tmux`, `vim`/`neovim`, Ariadne, Claude Code, Codex) can copy directly to your local clipboard.
 
-### Two panel SFTP
-Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Downloads are hardened against symlink and parent-directory TOCTOU races (`openat`/`mkdirat` + `O_NOFOLLOW` on Unix, symlink component & post-open metadata verification on Windows). Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
+### Two panel SFTP, transfer queue & directory sync
+Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress in the **global transfer queue** with automatic bounded retry, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Use **Sync** for a **previewable one-way directory comparison** (`Local → Remote` or `Remote → Local`) grouped into `New`, `Changed`, `Unchanged`, and `Target only` — target-only files are never deleted by default, and overwriting changed files requires explicit confirmation. Downloads are hardened against symlink and parent-directory TOCTOU races (`openat`/`mkdirat` + `O_NOFOLLOW` on Unix, symlink component & post-open metadata verification on Windows). Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
 
 ### Snippets & production safeguards
 Save the commands you paste every week. Pick a snippet, tick the hosts to send it to, and run it across all of them at once with parameter substitution (`sudo systemctl restart {{service}}`). Mark sensitive servers as **Production** or **Read-only** — read-only hosts block automated snippet execution, and any run targeting production hosts requires explicit confirmation listing the exact production targets (enforced in the Rust backend as well as the UI).

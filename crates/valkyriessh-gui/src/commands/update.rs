@@ -11,9 +11,8 @@ use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::mpsc;
 
 use valkyriessh_core::config::app_config::{
-    load_app_config, save_general_config as core_save_general_config,
-    save_confirmations_config as core_save_confirmations_config,
-    save_update_config as core_save_update_config,
+    load_app_config, save_confirmations_config as core_save_confirmations_config,
+    save_general_config as core_save_general_config, save_update_config as core_save_update_config,
 };
 use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::update;
@@ -140,9 +139,7 @@ pub async fn load_confirmations_config() -> Result<ConfirmationsConfigDto, Comma
 /// section (issue 141). Writes off the async worker — parse + atomic write are blocking.
 #[tauri::command]
 #[specta::specta]
-pub async fn save_confirmations_config(
-    config: ConfirmationsConfigDto,
-) -> Result<(), CommandError> {
+pub async fn save_confirmations_config(config: ConfirmationsConfigDto) -> Result<(), CommandError> {
     let confirmations = config.into();
     tauri::async_runtime::spawn_blocking(move || core_save_confirmations_config(&confirmations))
         .await

@@ -208,7 +208,10 @@ mod tests {
         for shown in ["]0;PWNED", "[31mRED", "[2J"] {
             assert!(text.contains(shown), "missing {shown:?}");
         }
-        assert!(!text.contains('\u{fffd}'), "no replacement chars should appear");
+        assert!(
+            !text.contains('\u{fffd}'),
+            "no replacement chars should appear"
+        );
     }
 
     #[test]
@@ -260,7 +263,10 @@ mod tests {
         let buf = draw_app(&AppState::default(), &view);
         assert_no_controls(&buf);
         // Tab is defused to nothing (empty), so the text appears concatenated.
-        assert!(text(&buf).contains("127.0.0.1localhost"), "snippet output should show tab defused");
+        assert!(
+            text(&buf).contains("127.0.0.1localhost"),
+            "snippet output should show tab defused"
+        );
     }
 
     #[test]

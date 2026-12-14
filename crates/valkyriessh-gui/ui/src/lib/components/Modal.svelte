@@ -6,7 +6,7 @@
   // dialogs don't each re-implement it.
   import { onDestroy, type Snippet } from 'svelte';
   import { get } from 'svelte/store';
-  import { dialogs } from '$lib/stores/dialogs';
+  import { dialogs } from '#lib/stores/dialogs';
 
   let {
     label,

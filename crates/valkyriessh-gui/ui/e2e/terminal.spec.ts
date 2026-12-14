@@ -83,6 +83,18 @@ async function boot(page: Page): Promise<void> {
             case 'terminal_paste':
               win.__pasted = ((win.__pasted as number | undefined) ?? 0) + 1;
               return Promise.resolve(null);
+            case 'clipboard_write_text': {
+              // The app copies through the native command, not navigator.clipboard;
+              // record it like the webview stub does when the test provides one.
+              const { text } = args as { text: string };
+              const copied = (win as { __copied?: string[] }).__copied;
+              if (copied) copied.push(text);
+              return Promise.resolve(null);
+            }
+            case 'clipboard_read_text':
+              // No clipboard backend under vite preview: the app must fall back to the
+              // webview clipboard, then to terminal_paste — the path the paste test drives.
+              return Promise.reject(new Error('clipboard backend unavailable in e2e'));
             case 'terminal_resize':
               win.__resizes = ((win.__resizes as number | undefined) ?? 0) + 1;
               return Promise.resolve(null);
@@ -121,7 +133,7 @@ test('host-first: spawn a terminal from a card, run a command, see output, then 
   await boot(page);
 
   // Host-first spawn — a Dashboard card's `sh`, no picker (tech-gui.md §2, §3.1).
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
 
   // The tab row appears and the terminal renders the streamed prompt.
   await expect(page.getByRole('button', { name: 'web-1 · terminal', exact: true })).toBeVisible();
@@ -146,7 +158,7 @@ test('action-first: the Terminal spawner opens the host picker, then a live term
   await boot(page);
 
   // Action-first spawn — the sidebar Terminal spawner opens the host picker (§2).
-  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
+  await page.getByRole('complementary').getByRole('button', { name: 'Terminal', exact: true }).click();
   await page.getByRole('dialog').getByText('web-1', { exact: true }).click();
 
   await expect(page.getByRole('button', { name: 'web-1 · terminal', exact: true })).toBeVisible();
@@ -155,11 +167,11 @@ test('action-first: the Terminal spawner opens the host picker, then a live term
 
 test('dismissing the host picker hands the keyboard back to the terminal', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
   await expect(page.locator('.xterm-helper-textarea')).toBeFocused();
 
-  await page.getByRole('button', { name: 'SFTP', exact: true }).click();
+  await page.getByRole('complementary').getByRole('button', { name: 'SFTP', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Pick a host' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -175,7 +187,7 @@ test('dismissing the host picker hands the keyboard back to the terminal', async
 test('a terminal that opens under the palette leaves the keyboard to it', async ({ page }) => {
   await boot(page);
   await page.evaluate(() => ((window as unknown as Record<string, unknown>).__holdOpen = true));
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await page.getByTitle('Command palette (⌘K)').click();
   const query = page.getByRole('dialog', { name: 'Command palette' }).getByRole('textbox');
   await expect(query).toBeFocused();
@@ -193,7 +205,7 @@ test('a terminal that opens under the palette leaves the keyboard to it', async 
 
 test('toggling the theme re-themes a live terminal (§5.1)', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
 
   // xterm paints its scrollable viewport inline with theme.background; find that
@@ -206,8 +218,8 @@ test('toggling the theme re-themes a live terminal (§5.1)', async ({ page }) =>
       return painted ? getComputedStyle(painted).backgroundColor : '';
     });
 
-  // App defaults to dark → the dark surface (#212121).
-  await expect.poll(paintedBg).toBe('rgb(33, 33, 33)');
+  // App defaults to dark → the dark surface (#121826, terminalTheme.ts).
+  await expect.poll(paintedBg).toBe('rgb(18, 24, 38)');
 
   // The #1 theme-regression guard: flipping the store re-themes the OPEN terminal.
   await page.getByTitle('Switch to light theme').click();
@@ -240,7 +252,7 @@ const END_LINE =
 
 test('a remote exit before any output (terminal-exited) tears the tab down', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await expect(terminalTab(page)).toBeVisible();
   await expect(page.locator('.xterm')).toBeVisible();
 
@@ -309,7 +321,7 @@ test('output arriving after the exit renders without reviving the tab; Esc close
     (window as unknown as { __silent: boolean }).__silent = true;
   });
   await boot(page);
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await expect(terminalTab(page)).toBeVisible();
 
   await fireExited(page, 1, true);
@@ -335,9 +347,16 @@ async function bootWithClipboard(page: Page): Promise<void> {
       win.__copied.push(text);
       return Promise.resolve();
     };
+    // The app reads the native clipboard first (stubbed to fail in boot); make the
+    // webview door fail too, so the backend paste path (terminal_paste) is what tests
+    // observe deterministically instead of relying on headless permission behaviour.
+    navigator.clipboard.readText = () => Promise.reject(new Error('clipboard denied in e2e'));
+    // Isolate the keyboard copy path: with no auto-copy-on-select, `__copied` only ever
+    // holds what an explicit chord (Ctrl+Shift+C) copied.
+    localStorage.setItem('omnyssh-clipboard', JSON.stringify({ copyOnSelect: false }));
   });
   await boot(page);
-  await page.getByTitle('sh on web-1').click();
+  await page.getByTitle('Terminal on web-1').click();
   await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
 }
 

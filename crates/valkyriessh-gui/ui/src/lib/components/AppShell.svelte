@@ -8,20 +8,20 @@
   import StatusBar from './StatusBar.svelte';
   import CommandPalette from './CommandPalette.svelte';
   import SupportModal from './SupportModal.svelte';
-  import KeySetupProgress from '$lib/screens/KeySetupProgress.svelte';
-  import PassphrasePrompt from '$lib/screens/PassphrasePrompt.svelte';
-  import PasswordPrompt from '$lib/screens/PasswordPrompt.svelte';
-  import HostKeyPrompt from '$lib/screens/HostKeyPrompt.svelte';
+  import KeySetupProgress from '#lib/screens/KeySetupProgress.svelte';
+  import PassphrasePrompt from '#lib/screens/PassphrasePrompt.svelte';
+  import PasswordPrompt from '#lib/screens/PasswordPrompt.svelte';
+  import HostKeyPrompt from '#lib/screens/HostKeyPrompt.svelte';
   import UpdateBanner from './UpdateBanner.svelte';
-  import { support } from '$lib/stores/support';
+  import { support } from '#lib/stores/support';
   import { get } from 'svelte/store';
-  import { sidebarCollapsed, isCollapseChord, isCloseTabChord, isStreamerChord } from '$lib/stores/ui';
-  import { activeEntity } from '$lib/stores/activeEntity';
-  import { palette } from '$lib/stores/palette';
-  import { dialogs } from '$lib/stores/dialogs';
-  import { closeSession } from '$lib/stores/navigation';
-  import { isMac } from '$lib/platform';
-  import { streamerMode } from '$lib/stores/streamer';
+  import { sidebarCollapsed, isCollapseChord, isCloseTabChord, isStreamerChord } from '#lib/stores/ui';
+  import { activeEntity } from '#lib/stores/activeEntity';
+  import { palette } from '#lib/stores/palette';
+  import { dialogs } from '#lib/stores/dialogs';
+  import { closeSession } from '#lib/stores/navigation';
+  import { isMac } from '#lib/platform';
+  import { streamerMode } from '#lib/stores/streamer';
 
   let { children }: { children: Snippet } = $props();
 

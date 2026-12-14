@@ -6,19 +6,19 @@
   // selector or a session — is visible at any moment (the §2 invariant, made legible).
   import Logo from './Logo.svelte';
   import ThemeToggle from './ThemeToggle.svelte';
-  import { Button, Icon, StatusDot, type IconName } from '$lib/theme';
-  import { activeEntity } from '$lib/stores/activeEntity';
+  import { Button, Icon, StatusDot, type IconName } from '#lib/theme';
+  import { activeEntity } from '#lib/stores/activeEntity';
   import {
     sessions,
     sessionLabel,
     sessionTitle,
     sessionStatusDot,
     type SessionKind
-  } from '$lib/stores/sessions';
-  import { sidebarCollapsed } from '$lib/stores/ui';
-  import { spawnSession, closeSession } from '$lib/stores/navigation';
-  import { palette } from '$lib/stores/palette';
-  import { support } from '$lib/stores/support';
+  } from '#lib/stores/sessions';
+  import { sidebarCollapsed } from '#lib/stores/ui';
+  import { spawnSession, closeSession } from '#lib/stores/navigation';
+  import { palette } from '#lib/stores/palette';
+  import { support } from '#lib/stores/support';
 
   // Action-first spawn (tech-gui.md §2): a spawner opens the host-picker, then creates
   // a session of its kind for the chosen host. A dismissed picker spawns nothing.

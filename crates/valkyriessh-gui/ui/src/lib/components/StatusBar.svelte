@@ -2,11 +2,11 @@
   // Bottom region (tech-gui.md §2): context + host summary, and where background
   // errors surface (§3.5). The summary counts total / online / alert / offline
   // (§4.1); colour lives only in the status dots, per the brandbook.
-  import { lastError } from '$lib/stores/notifications';
-  import { hostSummary } from '$lib/stores/hostSummary';
-  import { maskText, streamerMode } from '$lib/stores/streamer';
-  import { streamerChordLabel } from '$lib/stores/ui';
-  import { Icon, StatusDot } from '$lib/theme';
+  import { lastError } from '#lib/stores/notifications';
+  import { hostSummary } from '#lib/stores/hostSummary';
+  import { maskText, streamerMode } from '#lib/stores/streamer';
+  import { streamerChordLabel } from '#lib/stores/ui';
+  import { Icon, StatusDot } from '#lib/theme';
 
   const streamerLabel = 'Streamer mode is on';
 </script>

@@ -3,7 +3,7 @@
 
 import type { Channel } from "@tauri-apps/api/core";
 import { invoke } from "@tauri-apps/api/core";
-import { commands } from "$lib/bindings";
+import { commands } from "#lib/bindings";
 import type {
   FileEntryDto,
   GeneralConfigDto,
@@ -14,7 +14,7 @@ import type {
   TraySupportDto,
   UpdateConfigDto,
   UpdateInfoDto,
-} from "$lib/bindings";
+} from "#lib/bindings";
 
 export async function listHosts(): Promise<HostDto[]> {
   const res = await commands.listHosts();

@@ -12,23 +12,23 @@ import type {
   ServiceDto,
   ServiceKindDto,
   TunnelStatusDto
-} from '$lib/bindings';
-import type { Status } from '$lib/theme';
-import type { SessionKind } from '$lib/stores/sessions';
-import { hosts } from '$lib/stores/hosts';
-import { statuses } from '$lib/stores/statuses';
-import { metrics } from '$lib/stores/metrics';
-import { services, type HostServices } from '$lib/stores/services';
-import { tunnels } from '$lib/stores/tunnels';
+} from '#lib/bindings';
+import type { Status } from '#lib/theme';
+import type { SessionKind } from '#lib/stores/sessions';
+import { hosts } from '#lib/stores/hosts';
+import { statuses } from '#lib/stores/statuses';
+import { metrics } from '#lib/stores/metrics';
+import { services, type HostServices } from '#lib/stores/services';
+import { tunnels } from '#lib/stores/tunnels';
 import {
   metricThresholds,
   evaluateMetricStatus,
   resolveThreshold,
   type HostThresholds,
   type MetricKey
-} from '$lib/stores/metricThresholds';
-import { displayHostname, REVEALS_NOTHING } from '$lib/stores/streamer';
-import type { CardSort } from '$lib/stores/dashboardView';
+} from '#lib/stores/metricThresholds';
+import { displayHostname, REVEALS_NOTHING } from '#lib/stores/streamer';
+import type { CardSort } from '#lib/stores/dashboardView';
 import { bracketed } from './hostForm';
 
 // Metric severity mirrors the core's `metrics::threshold_level` (Ok < 60 <= Warn <=

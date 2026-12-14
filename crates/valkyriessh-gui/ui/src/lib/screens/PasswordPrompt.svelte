@@ -2,12 +2,12 @@
   // Asks for the login password a connection waits on (tech-gui.md §4.2). The
   // server checks it; a refused one comes back as a new prompt marked `retry`.
   // The password is dropped here as soon as it is sent.
-  import Modal from '$lib/components/Modal.svelte';
-  import { Button, Icon } from '$lib/theme';
-  import { displayLogin, passwordPrompt, settlePassword } from '$lib/stores/password';
-  import { streamerMode } from '$lib/stores/streamer';
-  import { lastError } from '$lib/stores/notifications';
-  import { answerPassword } from '$lib/ipc/commands';
+  import Modal from '#lib/components/Modal.svelte';
+  import { Button, Icon } from '#lib/theme';
+  import { displayLogin, passwordPrompt, settlePassword } from '#lib/stores/password';
+  import { streamerMode } from '#lib/stores/streamer';
+  import { lastError } from '#lib/stores/notifications';
+  import { answerPassword } from '#lib/ipc/commands';
 
   let password = $state('');
   let input = $state<HTMLInputElement>();

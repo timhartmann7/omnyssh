@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
-import type { ConnectionStatusDto, HostDto } from '$lib/bindings';
+import type { ConnectionStatusDto, HostDto } from '#lib/bindings';
 import type { Session } from './sessions';
 import { palette, paletteItems, paletteSignature, nextIndex, hostStatusDot } from './palette';
 

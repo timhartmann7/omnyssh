@@ -2,7 +2,7 @@
 // boundary — the counts come from `hosts` + `statuses` + `metrics`.
 
 import { derived } from 'svelte/store';
-import type { ConnectionStatusDto, HostDto, MetricsDto } from '$lib/bindings';
+import type { ConnectionStatusDto, HostDto, MetricsDto } from '#lib/bindings';
 import { hosts } from './hosts';
 import { statuses } from './statuses';
 import { metrics } from './metrics';

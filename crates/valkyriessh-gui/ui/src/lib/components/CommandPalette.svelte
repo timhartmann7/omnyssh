@@ -5,15 +5,15 @@
   // Keyboard-first — type to filter, ↑/↓ to move, ↵ to select, esc to dismiss.
   // Glass/blur per the brandbook.
   import { tick } from 'svelte';
-  import { Icon, StatusDot } from '$lib/theme';
-  import { palette, paletteItems, paletteSignature, nextIndex, hostStatusDot } from '$lib/stores/palette';
-  import { hosts } from '$lib/stores/hosts';
-  import { statuses } from '$lib/stores/statuses';
-  import { sessions, sessionLabel, sessionStatusDot } from '$lib/stores/sessions';
-  import { activeEntity } from '$lib/stores/activeEntity';
-  import { spawnSession } from '$lib/stores/navigation';
-  import { streamerMode, displayHostname } from '$lib/stores/streamer';
-  import { isPaletteChord, streamerChordLabel } from '$lib/stores/ui';
+  import { Icon, StatusDot } from '#lib/theme';
+  import { palette, paletteItems, paletteSignature, nextIndex, hostStatusDot } from '#lib/stores/palette';
+  import { hosts } from '#lib/stores/hosts';
+  import { statuses } from '#lib/stores/statuses';
+  import { sessions, sessionLabel, sessionStatusDot } from '#lib/stores/sessions';
+  import { activeEntity } from '#lib/stores/activeEntity';
+  import { spawnSession } from '#lib/stores/navigation';
+  import { streamerMode, displayHostname } from '#lib/stores/streamer';
+  import { isPaletteChord, streamerChordLabel } from '#lib/stores/ui';
 
   let inputEl = $state<HTMLInputElement>();
   let listEl = $state<HTMLUListElement>();

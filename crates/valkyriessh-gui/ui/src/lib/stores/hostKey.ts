@@ -1,5 +1,5 @@
 import { derived, writable } from 'svelte/store';
-import type { HostKeyVerificationRequired } from '$lib/bindings';
+import type { HostKeyVerificationRequired } from '#lib/bindings';
 
 // Unknown SSH host keys waiting for explicit user trust confirmation (issue 3).
 export const hostKeyQueue = writable<HostKeyVerificationRequired[]>([]);

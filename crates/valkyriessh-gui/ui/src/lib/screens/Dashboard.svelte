@@ -8,8 +8,8 @@
   // written, so only Delete stays manual-only.
   import { onDestroy, tick } from 'svelte';
   import { get } from 'svelte/store';
-  import type { HostDto, HostInputDto } from '$lib/bindings';
-  import { Surface, Chip, StatusDot, Icon, Button, statusToken } from '$lib/theme';
+  import type { HostDto, HostInputDto } from '#lib/bindings';
+  import { Surface, Chip, StatusDot, Icon, Button, statusToken } from '#lib/theme';
   import {
     serverCards,
     filterHosts,
@@ -22,11 +22,11 @@
     QUICK_ACTIONS,
     type ServerCard
   } from './serverCard';
-  import { dashboardView, type CardSort } from '$lib/stores/dashboardView';
-  import { spawnSession } from '$lib/stores/navigation';
-  import { streamerMode, displayHostname } from '$lib/stores/streamer';
-  import { hosts } from '$lib/stores/hosts';
-  import { lastError } from '$lib/stores/notifications';
+  import { dashboardView, type CardSort } from '#lib/stores/dashboardView';
+  import { spawnSession } from '#lib/stores/navigation';
+  import { streamerMode, displayHostname } from '#lib/stores/streamer';
+  import { hosts } from '#lib/stores/hosts';
+  import { lastError } from '#lib/stores/notifications';
   import {
     saveHost,
     deleteHost,
@@ -35,18 +35,18 @@
     refreshMetrics,
     tunnelStart,
     tunnelStop
-  } from '$lib/ipc/commands';
-  import { isGroupHotkey, isRefreshHotkey } from '$lib/stores/ui';
-  import { beginKeySetup, dismissKeySetup } from '$lib/stores/keySetup';
+  } from '#lib/ipc/commands';
+  import { isGroupHotkey, isRefreshHotkey } from '#lib/stores/ui';
+  import { beginKeySetup, dismissKeySetup } from '#lib/stores/keySetup';
   import { emptyForm, formFromHost } from './hostForm';
   import { clampToScroller, dropTarget, scrollParent, scrollStep, swallowClick } from './cardDrag';
   import HostEditor from './HostEditor.svelte';
   import KeySetupConfirm from './KeySetupConfirm.svelte';
-  import Modal from '$lib/components/Modal.svelte';
-  import Sparkline from '$lib/components/Sparkline.svelte';
-  import { metricHistory } from '$lib/stores/metrics';
+  import Modal from '#lib/components/Modal.svelte';
+  import Sparkline from '#lib/components/Sparkline.svelte';
+  import { metricHistory } from '#lib/stores/metrics';
   import MetricHistoryModal from './MetricHistoryModal.svelte';
-  import type { Status } from '$lib/theme';
+  import type { Status } from '#lib/theme';
   import {
     metricThresholds,
     METRIC_KEYS,
@@ -55,7 +55,7 @@
     resolveThreshold,
     type MetricKey,
     type MetricThresholdRule
-  } from '$lib/stores/metricThresholds';
+  } from '#lib/stores/metricThresholds';
 
   function sparkTone(
     label: string,
@@ -323,7 +323,13 @@
   function toggleSearch(): void {
     searchOpen = !searchOpen;
     if (searchOpen) requestAnimationFrame(() => searchInput?.focus());
-    else query = '';
+    // Closing returns focus to the page: the bare-letter hotkeys (`g`, `r`) belong to the
+    // grid, and a still-focused input would swallow them (and disabling it does not blur
+    // it in every engine).
+    else {
+      query = '';
+      searchInput?.blur();
+    }
   }
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -637,7 +643,7 @@
           <div
             id="dashboard-section-{g}"
             data-cards
-            class="{open ? 'grid' : 'hidden'} gap-4 [grid-template-columns:repeat(auto-fill,minmax(24rem,1fr))]"
+            class="{open ? 'grid' : 'hidden'} gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(24rem,100%),1fr))]"
           >
             {#each group.cards as card, i (card.host)}
               {@render serverCard(card, group.cards, i, key)}
@@ -647,7 +653,7 @@
       {/each}
     </div>
   {:else}
-    <div data-cards class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(24rem,1fr))]">
+    <div data-cards class="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(24rem,100%),1fr))]">
       {#each visibleCards as card, i (card.host)}
         {@render serverCard(card, visibleCards, i, null)}
       {/each}
@@ -695,6 +701,14 @@
           <span class="truncate font-mono text-xs text-faint">
             {displayHostname(card.host.hostname, $streamerMode)}
           </span>
+          {#if card.host.source === 'sshConfig'}
+            <span
+              class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
+              title="Imported from ~/.ssh/config — editing saves your own copy, which takes priority"
+            >
+              ssh config
+            </span>
+          {/if}
           {#if card.host.passwordAuthDisabled === true}
             <span
               class="inline-flex shrink-0 items-center rounded-full border border-default p-1 text-faint"

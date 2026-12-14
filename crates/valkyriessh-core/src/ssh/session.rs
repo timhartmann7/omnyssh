@@ -1544,7 +1544,12 @@ async fn refused_before(path: &str, turned_down: &[PublicKey]) -> bool {
         .await
         .ok()
         .flatten()
-        .is_some_and(|key| !key.algorithm().is_rsa() && turned_down.contains(&key))
+        // Fingerprint, not whole-key equality: agent keys carry a comment the
+        // file-loaded key does not (russh 0.65).
+        .is_some_and(|key| {
+            let fp = fingerprint(&key);
+            !key.algorithm().is_rsa() && turned_down.iter().any(|k| fingerprint(k) == fp)
+        })
 }
 
 /// The hash an RSA key signs with on one connection: the best the server lists
@@ -1642,7 +1647,13 @@ impl Identities {
     /// The agent's keys in the order to offer them; the rest keep the agent's.
     fn order(&self, agent: Vec<PublicKey>) -> Vec<PublicKey> {
         let (mut offers, others): (Vec<_>, Vec<_>) =
-            agent.into_iter().partition(|key| self.keys.contains(key));
+            // Match by fingerprint: russh 0.65 keys from the agent carry their
+            // comment, file-loaded ones do not, and ssh_key::PublicKey equality
+            // includes the comment.
+            agent.into_iter().partition(|key| {
+                let fp = fingerprint(key);
+                self.keys.iter().any(|k| fingerprint(k) == fp)
+            });
         if !self.only {
             offers.extend(others);
         }

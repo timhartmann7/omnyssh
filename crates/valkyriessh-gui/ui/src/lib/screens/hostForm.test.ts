@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { HostDto } from '$lib/bindings';
+import type { HostDto } from '#lib/bindings';
 import { emptyForm, emptyForwardRow, formFromHost, formToInput, type HostFormFields } from './hostForm';
 
 function fields(partial: Partial<HostFormFields>): HostFormFields {

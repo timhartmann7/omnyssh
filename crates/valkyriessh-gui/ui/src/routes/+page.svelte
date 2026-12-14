@@ -4,23 +4,23 @@
      scrollback / byte stream and pane state survive switching layouts or tabs. -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { listHosts } from '$lib/ipc/commands';
-  import { hosts } from '$lib/stores/hosts';
-  import { lastError } from '$lib/stores/notifications';
-  import { activeEntity } from '$lib/stores/activeEntity';
-  import { sessions } from '$lib/stores/sessions';
-  import { spawnSession } from '$lib/stores/navigation';
+  import { listHosts } from '#lib/ipc/commands';
+  import { hosts } from '#lib/stores/hosts';
+  import { lastError } from '#lib/stores/notifications';
+  import { activeEntity } from '#lib/stores/activeEntity';
+  import { sessions } from '#lib/stores/sessions';
+  import { spawnSession } from '#lib/stores/navigation';
   import {
     paneCount,
     workspaceLayout,
     type LayoutMode
-  } from '$lib/stores/workspaceLayout';
-  import AppShell from '$lib/components/AppShell.svelte';
-  import Dashboard from '$lib/screens/Dashboard.svelte';
-  import Snippets from '$lib/screens/Snippets.svelte';
-  import Settings from '$lib/screens/Settings.svelte';
-  import TerminalView from '$lib/screens/TerminalView.svelte';
-  import SftpView from '$lib/screens/SftpView.svelte';
+  } from '#lib/stores/workspaceLayout';
+  import AppShell from '#lib/components/AppShell.svelte';
+  import Dashboard from '#lib/screens/Dashboard.svelte';
+  import Snippets from '#lib/screens/Snippets.svelte';
+  import Settings from '#lib/screens/Settings.svelte';
+  import TerminalView from '#lib/screens/TerminalView.svelte';
+  import SftpView from '#lib/screens/SftpView.svelte';
 
   onMount(async () => {
     try {

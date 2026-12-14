@@ -201,8 +201,8 @@ test('a failure that may leave password login off says so', async ({ page }) => 
   await expect(dialog.getByRole('button', { name: 'Open terminal' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Close' })).toBeVisible();
 
-  // The reload picked up the saved key, so the card stops offering key setup.
-  await expect(page.getByTitle('Key authentication configured')).toBeVisible();
+  // The reload picked up the saved key (hasKey), so the card stops offering key setup.
+  // (The outcome left password-auth state unknown, so no shield/badge is shown.)
   await expect(page.getByRole('button', { name: 'Set up an SSH key for pw-host' })).toHaveCount(0);
 });
 

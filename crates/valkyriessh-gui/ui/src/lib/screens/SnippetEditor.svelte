@@ -3,10 +3,10 @@
   // `formToSnippet`; on submit the parent persists + refreshes, and a rejected save
   // surfaces inline without closing. Semantic tokens only.
   import { onMount } from 'svelte';
-  import type { SnippetDto } from '$lib/bindings';
-  import { Button } from '$lib/theme';
-  import Modal from '$lib/components/Modal.svelte';
-  import Select from '$lib/components/Select.svelte';
+  import type { SnippetDto } from '#lib/bindings';
+  import { Button } from '#lib/theme';
+  import Modal from '#lib/components/Modal.svelte';
+  import Select from '#lib/components/Select.svelte';
   import { formToSnippet, type SnippetFormFields } from './snippetForm';
 
   let {

@@ -1,6 +1,9 @@
 {
-  "extends": "./.svelte-kit/tsconfig.json",
+  "extends": "$app/tsconfig",
   "compilerOptions": {
+    "paths": {
+      "#lib/*": ["./src/lib/*"]
+    },
     "allowJs": true,
     "checkJs": true,
     "esModuleInterop": true,
@@ -10,5 +13,7 @@
     "sourceMap": true,
     "strict": true,
     "moduleResolution": "bundler"
-  }
+  },
+  "include": ["src", "*.ts"],
+  "exclude": ["node_modules"]
 }

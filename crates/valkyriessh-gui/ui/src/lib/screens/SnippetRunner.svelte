@@ -3,13 +3,13 @@
   // more hosts to run on (broadcast), then execute. Host references show their live
   // status dot via the shared server-state palette. Semantic tokens only.
   import { get } from 'svelte/store';
-  import type { SnippetDto } from '$lib/bindings';
-  import { Button, StatusDot, Icon } from '$lib/theme';
-  import Modal from '$lib/components/Modal.svelte';
-  import { hosts, firstOfEachName } from '$lib/stores/hosts';
-  import { statuses } from '$lib/stores/statuses';
-  import { streamerMode, displayHostname } from '$lib/stores/streamer';
-  import { hostStatusDot } from '$lib/stores/palette';
+  import type { SnippetDto } from '#lib/bindings';
+  import { Button, StatusDot, Icon } from '#lib/theme';
+  import Modal from '#lib/components/Modal.svelte';
+  import { hosts, firstOfEachName } from '#lib/stores/hosts';
+  import { statuses } from '#lib/stores/statuses';
+  import { streamerMode, displayHostname } from '#lib/stores/streamer';
+  import { hostStatusDot } from '#lib/stores/palette';
   import { declaredParams } from './snippetForm';
 
   let {

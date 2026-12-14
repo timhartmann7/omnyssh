@@ -1,11 +1,11 @@
 import { writable } from 'svelte/store';
-import type { Status } from '$lib/theme';
+import type { Status } from '#lib/theme';
 import {
   parseSavedTabs,
   sanitizeTmuxSessionName,
   serializeSavedTabs,
   type SavedTerminalTab
-} from '$lib/screens/terminalReconnect';
+} from '#lib/screens/terminalReconnect';
 
 const SAVED_TABS_LOCAL_KEY = 'valkyriessh-saved-tabs';
 const STORE_FILE = 'settings.json';

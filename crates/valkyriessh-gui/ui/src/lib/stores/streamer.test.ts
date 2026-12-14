@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import type { HostDto } from '$lib/bindings';
+import type { HostDto } from '#lib/bindings';
 import { addressMasker, displayHostname, knownAddresses, maskHostname } from './streamer';
 
 // Streamer mode disguises host addresses on screen (tech-gui.md §4.3). The mask must be

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ConnectionStatusDto, HostDto, MetricsDto } from '$lib/bindings';
+import type { ConnectionStatusDto, HostDto, MetricsDto } from '#lib/bindings';
 import { deriveHostSummary } from './hostSummary';
 
 function host(name: string): HostDto {

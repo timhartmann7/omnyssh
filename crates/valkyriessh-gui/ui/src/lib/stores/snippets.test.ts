@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
-import type { SnippetResult } from '$lib/bindings';
+import type { SnippetResult } from '#lib/bindings';
 import {
   beginRun,
   clearRun,

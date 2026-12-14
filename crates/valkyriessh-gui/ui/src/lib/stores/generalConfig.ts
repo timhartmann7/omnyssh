@@ -1,6 +1,6 @@
 import { get, writable } from "svelte/store";
-import type { GeneralConfigDto } from "$lib/bindings";
-import { loadGeneralConfig } from "$lib/ipc/commands";
+import type { GeneralConfigDto } from "#lib/bindings";
+import { loadGeneralConfig } from "#lib/ipc/commands";
 
 const config = writable<GeneralConfigDto | null>(null);
 

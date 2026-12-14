@@ -1,11 +1,11 @@
 <script lang="ts">
   // Asks for the passphrase of an encrypted identity file (tech-gui.md §4.2). The
   // backend keeps it in memory only; here it is dropped as soon as it is sent.
-  import Modal from '$lib/components/Modal.svelte';
-  import { Button, Icon } from '$lib/theme';
-  import { passphrasePrompt, settlePassphrase } from '$lib/stores/passphrase';
-  import { maskText } from '$lib/stores/streamer';
-  import { unlockIdentity } from '$lib/ipc/commands';
+  import Modal from '#lib/components/Modal.svelte';
+  import { Button, Icon } from '#lib/theme';
+  import { passphrasePrompt, settlePassphrase } from '#lib/stores/passphrase';
+  import { maskText } from '#lib/stores/streamer';
+  import { unlockIdentity } from '#lib/ipc/commands';
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

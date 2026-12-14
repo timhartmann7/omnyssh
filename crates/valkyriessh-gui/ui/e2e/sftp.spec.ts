@@ -33,7 +33,7 @@ async function boot(
       let nextTransfer = 0;
       // A pending transfer holds until the test fires its op-done, so the progress bar
       // is observable mid-flight (the core is sequential — one transfer at a time).
-      const completions: Array<{ sessionId: number; tid: number; finish: () => void }> = [];
+      const completions: Array<{ sessionId: number; tid: number; name: string; finish: () => void }> = [];
       // Remote listings asked for meanwhile wait behind it, in the core's one queue.
       const waiting: Array<{ sessionId: number; list: () => void }> = [];
       function busy(sessionId: number): boolean {
@@ -135,7 +135,19 @@ async function boot(
       function tick(done: number, total: number): void {
         const c = completions[0];
         if (!c) return;
-        fireEvent('transfer-progress', { sessionId: c.sessionId, transferId: c.tid, done, total });
+        // The shape the core sends (TransferProgressDto): the strip reads rootName,
+        // stage and the byte/file counters off it — not bare done/total.
+        fireEvent('transfer-progress', {
+          sessionId: c.sessionId,
+          transferId: c.tid,
+          rootName: c.name,
+          currentFile: '',
+          stage: 'transferring',
+          bytesDone: done,
+          bytesTotal: total,
+          filesDone: 0,
+          filesTotal: 0,
+        });
       }
       (win as { __tick?: typeof tick }).__tick = tick;
 
@@ -188,6 +200,7 @@ async function boot(
               completions.push({
                 sessionId,
                 tid,
+                name: baseName(dest),
                 finish: () => {
                   addFile(remote, parentOf(dest), baseName(dest));
                   fireEvent('sftp-op-done', { sessionId, ok: true });
@@ -203,6 +216,7 @@ async function boot(
               completions.push({
                 sessionId,
                 tid,
+                name: baseName(dest),
                 finish: () => {
                   addFile(local, parentOf(dest), baseName(dest));
                   fireEvent('sftp-op-done', { sessionId, ok: true });
@@ -264,7 +278,7 @@ test('host-first: a card’s files opens SFTP and browses both sides', async ({ 
   await boot(page);
 
   // Host-first spawn — a Dashboard card's `files`, no picker (tech-gui.md §2, §3.2).
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
 
   await expect(page.getByRole('button', { name: 'web-1 · sftp', exact: true })).toBeVisible();
   const localPane = page.getByRole('region', { name: 'Local' });
@@ -279,7 +293,7 @@ test('round-trip: upload a local file to the remote, then download a remote file
   page
 }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
 
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
@@ -306,7 +320,7 @@ test('round-trip: upload a local file to the remote, then download a remote file
 
 test('Cancel stops the running transfer and drops the queued ones', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -319,7 +333,8 @@ test('Cancel stops the running transfer and drops the queued ones', async ({ pag
   const strip = page.getByLabel('transfer progress');
   await expect(strip).toBeVisible();
 
-  await strip.getByRole('button', { name: 'Cancel transfer' }).click();
+  // The strip offers one cancel: stop the running transfer and drop the queued ones.
+  await strip.getByRole('button', { name: 'Cancel all queued transfers' }).click();
   await expect(strip).toHaveCount(0);
   await expect(page.getByText('Transfer cancelled')).toBeVisible();
   const sent = await page.evaluate(() => {
@@ -333,7 +348,7 @@ test('closing the tab mid-transfer closes its session, which stops the transfer'
   page
 }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
   await localPane.getByRole('checkbox', { name: 'Mark notes.txt' }).click();
@@ -351,7 +366,7 @@ test('a transfer shows as preparing until its first tick, a folder of empty file
   page
 }) => {
   await boot(page, { holdProgress: true });
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('work')).toBeVisible();
@@ -360,14 +375,17 @@ test('a transfer shows as preparing until its first tick, a folder of empty file
   await localPane.getByRole('checkbox', { name: 'Mark work' }).click();
   await page.getByRole('button', { name: 'Upload' }).click();
   const strip = page.getByLabel('transfer progress');
-  await expect(strip).toContainText('Preparing work…');
-  await expect(strip.getByRole('button', { name: 'Cancel transfer' })).toBeVisible();
+  // The strip names the kind and the item on separate lines while it is preparing.
+  await expect(strip).toContainText('Preparing upload…');
+  await expect(strip).toContainText('work');
+  await expect(strip.getByRole('button', { name: 'Cancel all queued transfers' })).toBeVisible();
 
   // Planned, and nothing in it has a byte: the core's first tick is 0 of 0.
   await page.evaluate(() => {
     (window as unknown as { __tick: (done: number, total: number) => void }).__tick(0, 0);
   });
-  await expect(strip).toContainText('Uploading work');
+  await expect(strip).toContainText('Uploading');
+  await expect(strip).toContainText('work');
   await expect(strip).toContainText('0 B');
 
   await complete(page);
@@ -377,7 +395,7 @@ test('a transfer shows as preparing until its first tick, a folder of empty file
 
 test('a remote folder opened during a transfer shows loading, then opens', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -403,7 +421,7 @@ test('a remote folder opened during a transfer shows loading, then opens', async
 
 test('a transfer that would replace items asks first, once for the batch', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -435,10 +453,10 @@ test('a transfer that would replace items asks first, once for the batch', async
 
 test('a Replace prompt left for another tab is dropped, not brought back', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   await expect(page.getByRole('region', { name: 'web-1' }).getByText('config.yml')).toBeVisible();
   await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-  await page.getByTitle('files on db-1').click();
+  await page.getByTitle('SFTP on db-1').click();
   await expect(page.getByRole('region', { name: 'db-1' }).getByText('config.yml')).toBeVisible();
   await page.getByRole('button', { name: 'web-1 · sftp', exact: true }).click();
 
@@ -468,7 +486,7 @@ test('a listed name that is not one plain name is refused, the rest downloads', 
   page
 }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await remotePane.getByTitle('var', { exact: true }).click();
   await expect(remotePane.getByText('ok.log')).toBeVisible();
@@ -485,7 +503,7 @@ test('a listed name that is not one plain name is refused, the rest downloads', 
 
 test('a drop on a folder row does not ask: that folder is not on show', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -508,7 +526,7 @@ test('a drop on a folder row does not ask: that folder is not on show', async ({
 
 test('the panes show modification times', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -521,7 +539,7 @@ test('the panes show modification times', async ({ page }) => {
 
 test('a date stays on one line, and the column gives way in a narrow window', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1' });
   const date = remotePane.getByTitle(/^Modified /);
   await expect(date).toBeVisible();
@@ -567,7 +585,7 @@ async function dragOnto(
 
 test('drag and drop: a local file dropped on the remote pane uploads there', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(remotePane.getByText('config.yml')).toBeVisible();
@@ -585,7 +603,7 @@ test('drag and drop: a local file dropped on the remote pane uploads there', asy
 
 test('drag and drop: a remote file dropped on a local folder downloads into it', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('work')).toBeVisible();
@@ -598,7 +616,7 @@ test('drag and drop: a remote file dropped on a local folder downloads into it',
 
 test('drag and drop: dropping back on the same pane transfers nothing', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   await expect(localPane.getByText('work')).toBeVisible();
 
@@ -612,7 +630,7 @@ test('drag and drop: Escape drops the drag, and the release after it clicks noth
   page
 }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1' });
   const folder = remotePane.getByTitle('var', { exact: true });
   await expect(folder).toBeVisible();
@@ -635,7 +653,7 @@ test('drag and drop: Escape drops the drag, and the release after it clicks noth
 
 test('drag and drop: `..` dragged away and back does not go up, like any row', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   await localPane.getByTitle('work', { exact: true }).click();
   await expect(localPane.getByTitle('/home/user/work', { exact: true })).toBeVisible();
@@ -653,7 +671,7 @@ test('drag and drop: `..` dragged away and back does not go up, like any row', a
 
 test('drag and drop: a drop on the transfer strip goes to the pane above it', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -677,7 +695,7 @@ test('drag and drop: a drop on the transfer strip goes to the pane above it', as
 
 test('drag and drop: a remote folder dropped on the local pane downloads it whole', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -740,7 +758,7 @@ for (const platform of PLATFORMS) {
 
     test('files and folders dropped from the OS onto the remote pane upload', async ({ page }) => {
       await boot(page);
-      await page.getByTitle('files on web-1').click();
+      await page.getByTitle('SFTP on web-1').click();
       const remotePane = page.getByRole('region', { name: 'web-1' });
       await expect(remotePane.getByText('config.yml')).toBeVisible();
 
@@ -764,7 +782,7 @@ test.describe('on Linux with the page at 1x in a 2x window', () => {
 
   test('a file dropped from the OS onto the remote pane uploads', async ({ page }) => {
     await boot(page, { windowScale: 2 });
-    await page.getByTitle('files on web-1').click();
+    await page.getByTitle('SFTP on web-1').click();
     const remotePane = page.getByRole('region', { name: 'web-1' });
     await expect(remotePane.getByText('config.yml')).toBeVisible();
 
@@ -779,7 +797,7 @@ test('drag and drop: a drive or volume dropped from the OS is refused, the rest 
   page
 }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(remotePane.getByText('config.yml')).toBeVisible();
 
@@ -794,7 +812,7 @@ test('two dropped items of one name are refused, not uploaded over each other', 
   page
 }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(remotePane.getByText('config.yml')).toBeVisible();
 
@@ -807,10 +825,10 @@ test('two dropped items of one name are refused, not uploaded over each other', 
 
 test('an OS drop reaches only the tab on show (§2 exactly-one-active)', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   await expect(page.getByRole('region', { name: 'web-1' }).getByText('config.yml')).toBeVisible();
   await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-  await page.getByTitle('files on db-1').click();
+  await page.getByTitle('SFTP on db-1').click();
   const dbRemote = page.getByRole('region', { name: 'db-1' });
   await expect(dbRemote.getByText('config.yml')).toBeVisible();
 
@@ -827,16 +845,17 @@ test('an inactive tab’s modal never overlays another entity (§2 exactly-one-a
   page
 }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   await expect(page.getByRole('region', { name: 'web-1' })).toBeVisible();
   // Return to the Dashboard (a session hides it) to open a second SFTP session.
   await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-  await page.getByTitle('files on db-1').click();
+  await page.getByTitle('SFTP on db-1').click();
   await expect(page.getByRole('region', { name: 'db-1' })).toBeVisible();
 
   // Open db-1's New-folder modal. The modal scrim traps the sidebar, so the ⌘K
   // navigator is the reachable way to switch entity while a modal is open.
-  await page.getByRole('button', { name: 'Folder' }).click();
+  // Both panes carry a New-folder button; db-1's own toolbar is the remote one.
+  await page.getByRole('region', { name: 'db-1' }).getByRole('button', { name: 'Folder' }).click();
   await expect(page.getByRole('dialog', { name: 'New folder' })).toBeVisible();
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });
@@ -850,10 +869,10 @@ test('an inactive tab’s modal never overlays another entity (§2 exactly-one-a
 
 test('a drag lets go when its tab is hidden (§2 exactly-one-active)', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   await expect(page.getByRole('region', { name: 'web-1' }).getByText('config.yml')).toBeVisible();
   await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-  await page.getByTitle('files on db-1').click();
+  await page.getByTitle('SFTP on db-1').click();
   const dbRemote = page.getByRole('region', { name: 'db-1' });
   await expect(dbRemote.getByText('config.yml')).toBeVisible();
   await page.getByRole('button', { name: 'web-1 · sftp', exact: true }).click();
@@ -884,7 +903,7 @@ test('action-first: the SFTP spawner opens the host picker, then a live session'
 }) => {
   await boot(page);
 
-  await page.getByRole('button', { name: 'SFTP', exact: true }).click();
+  await page.getByRole('complementary').getByRole('button', { name: 'SFTP', exact: true }).click();
   await page.getByRole('dialog').getByText('web-1', { exact: true }).click();
 
   await expect(page.getByRole('button', { name: 'web-1 · sftp', exact: true })).toBeVisible();
@@ -895,7 +914,7 @@ test('Windows: the local pane switches drives, and downloads land on the chosen 
   page
 }) => {
   await boot(page, { windows: true });
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
 
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
@@ -918,7 +937,7 @@ test('Windows: a drive that fails to list says why, and the selector stays on th
   page
 }) => {
   await boot(page, { windows: true });
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const drive = localPane.getByRole('combobox', { name: 'Local drive' });
   await expect(drive).toHaveValue('C:\\');
@@ -934,7 +953,7 @@ test('Windows: a drive that fails to list says why, and the selector stays on th
 
 test('a single-root system shows no drive switch', async ({ page }) => {
   await boot(page);
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
   await expect(localPane.getByRole('combobox', { name: 'Local drive' })).toHaveCount(0);
@@ -944,7 +963,7 @@ test('Windows: a slow drive opened during a download stays open once it is done'
   page
 }) => {
   await boot(page, { windows: true });
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const remotePane = page.getByRole('region', { name: 'web-1' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();
@@ -961,7 +980,7 @@ test('Windows: a slow drive opened during a download stays open once it is done'
 
 test('Windows: a slow drive left for another does not take the pane back', async ({ page }) => {
   await boot(page, { windows: true });
-  await page.getByTitle('files on web-1').click();
+  await page.getByTitle('SFTP on web-1').click();
   const localPane = page.getByRole('region', { name: 'Local' });
   const drive = localPane.getByRole('combobox', { name: 'Local drive' });
   await expect(localPane.getByText('notes.txt')).toBeVisible();

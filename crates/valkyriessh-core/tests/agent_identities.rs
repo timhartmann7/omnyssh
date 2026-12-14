@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use russh::keys::HashAlg;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session};
 use russh::Channel;
@@ -120,19 +121,20 @@ impl server::Handler for Server {
     async fn auth_publickey_offered(
         &mut self,
         _user: &str,
-        offer: russh::server::PublicKeyOffer<'_>,
+        offer: server::PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
-        let key = offer.public_key.clone();
+        let key = offer.public_key;
         self.offers.lock().unwrap().push(key.clone());
-        Ok(self.verdict(&key))
+        Ok(self.verdict(key))
     }
 
     async fn auth_publickey(
         &mut self,
         _user: &str,
-        verified: russh::server::VerifiedPublicKey<'_>,
+        verified: server::VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(self.verdict(verified.public_key))
+        let key = verified.public_key;
+        Ok(self.verdict(key))
     }
 
     async fn channel_open_session(
@@ -148,14 +150,12 @@ impl server::Handler for Server {
 
 impl Server {
     fn verdict(&self, key: &PublicKey) -> Auth {
-        // Fingerprint, not whole-key equality: russh 0.65 agent keys carry a
-        // comment the file-loaded ones do not, and PublicKey equality includes it.
-        let fp = key.fingerprint(russh::keys::HashAlg::Sha256);
-        if self
-            .accepted
-            .as_ref()
-            .is_some_and(|k| k.fingerprint(russh::keys::HashAlg::Sha256) == fp)
-        {
+        // Fingerprint, not whole-key equality: russh 0.65 agent keys carry
+        // their comment, file-loaded ones do not.
+        let matches = |other: &PublicKey| {
+            key.fingerprint(HashAlg::Sha256) == other.fingerprint(HashAlg::Sha256)
+        };
+        if self.accepted.as_ref().is_some_and(matches) {
             Auth::Accept
         } else {
             Auth::reject()
@@ -207,13 +207,12 @@ fn names(offers: &Mutex<Vec<PublicKey>>) -> Vec<&'static str> {
         .unwrap()
         .iter()
         .map(|key| {
+            // Fingerprint, not whole-key equality: russh 0.65 agent keys carry
+            // their comment, file-loaded ones do not, and ssh_key equality
+            // includes the comment.
+            let fp = key.fingerprint(HashAlg::Sha256).to_string();
             KEYS.into_iter()
-                // Fingerprint: russh 0.65 agent/server keys carry a comment,
-                // file-loaded ones do not, and PublicKey equality includes it.
-                .find(|name| {
-                    public(name).fingerprint(russh::keys::HashAlg::Sha256)
-                        == key.fingerprint(russh::keys::HashAlg::Sha256)
-                })
+                .find(|name| public(name).fingerprint(HashAlg::Sha256).to_string() == fp)
                 .unwrap_or("?")
         })
         .collect()

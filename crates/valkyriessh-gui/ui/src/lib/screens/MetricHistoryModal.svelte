@@ -1,14 +1,14 @@
 <script lang="ts">
   // Historical metric charts & actionable alert history modal (issue 14).
-  import Modal from '$lib/components/Modal.svelte';
-  import { Button } from '$lib/theme';
+  import Modal from '#lib/components/Modal.svelte';
+  import { Button } from '#lib/theme';
   import {
     METRIC_KEYS,
     METRIC_LABELS,
     metricThresholds,
     resolveThreshold,
     type MetricKey
-  } from '$lib/stores/metricThresholds';
+  } from '#lib/stores/metricThresholds';
   import {
     alertHistory,
     alertPrefs,
@@ -17,7 +17,7 @@
     metricSeries,
     summarizeSeries,
     type TimeRange
-  } from '$lib/stores/metricAlerts';
+  } from '#lib/stores/metricAlerts';
 
   let { hostName, onClose }: { hostName: string; onClose: () => void } = $props();
 

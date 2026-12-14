@@ -6,7 +6,7 @@
 // for red/green/yellow and cool blue/violet accents to stay on the monochrome brand
 // tone. Both maps are tuned for AA-legible reading on their surface.
 import type { ITheme } from '@xterm/xterm';
-import type { Theme } from '$lib/stores/theme';
+import type { Theme } from '#lib/stores/theme';
 
 const dark: ITheme = {
   background: '#121826', // --surface (dark)

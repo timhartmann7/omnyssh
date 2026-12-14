@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { UpdateInfoDto } from '$lib/bindings';
+import type { UpdateInfoDto } from '#lib/bindings';
 
 // The update the banner offers, or null (up to date / dismissed / skipped). Set by the
 // `update-available` startup event and by a manual `check_update` from Settings

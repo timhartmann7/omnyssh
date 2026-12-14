@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { get } from "svelte/store";
-import type { FileEntryDto } from "$lib/bindings";
+import type { FileEntryDto } from "#lib/bindings";
 import {
   sftp,
   newSession,

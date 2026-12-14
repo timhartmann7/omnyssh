@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { TraySupportDto } from '$lib/bindings';
+import type { TraySupportDto } from '#lib/bindings';
 
 // Minimize and close to the system tray. A UI pref persisted like the others
 // (tauri-plugin-store + a localStorage mirror for first paint, tech-gui.md §4.3); the

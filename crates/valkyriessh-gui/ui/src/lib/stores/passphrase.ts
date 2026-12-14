@@ -1,5 +1,5 @@
 import { derived, writable } from 'svelte/store';
-import type { KeyPassphraseRequired } from '$lib/bindings';
+import type { KeyPassphraseRequired } from '#lib/bindings';
 
 // Encrypted keys waiting for a passphrase, oldest first, one entry per key: every
 // host sharing a key is served by one unlock. The dialog shows the first.

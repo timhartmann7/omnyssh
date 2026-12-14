@@ -5,16 +5,16 @@
   // disk after every mutation so it never drifts. Colour is reserved for state.
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
-  import type { SnippetDto } from '$lib/bindings';
-  import { Surface, Chip, Icon, Button } from '$lib/theme';
-  import { listSnippets, saveSnippet, deleteSnippet, executeSnippet } from '$lib/ipc/commands';
-  import { snippets, beginRun, failPendingRun } from '$lib/stores/snippets';
-  import { lastError } from '$lib/stores/notifications';
+  import type { SnippetDto } from '#lib/bindings';
+  import { Surface, Chip, Icon, Button } from '#lib/theme';
+  import { listSnippets, saveSnippet, deleteSnippet, executeSnippet } from '#lib/ipc/commands';
+  import { snippets, beginRun, failPendingRun } from '#lib/stores/snippets';
+  import { lastError } from '#lib/stores/notifications';
   import { filterSnippets, emptyForm, formFromSnippet } from './snippetForm';
   import SnippetEditor from './SnippetEditor.svelte';
   import SnippetRunner from './SnippetRunner.svelte';
   import SnippetResults from './SnippetResults.svelte';
-  import Modal from '$lib/components/Modal.svelte';
+  import Modal from '#lib/components/Modal.svelte';
 
   type Dialog =
     | { kind: 'add' }

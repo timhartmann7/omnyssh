@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { Status } from '$lib/theme';
+import type { Status } from '#lib/theme';
 
 // Per-host metric alert thresholds and ignore flags, persisted canonically via
 // tauri-plugin-store (`settings.json`) and mirrored to localStorage for first paint.

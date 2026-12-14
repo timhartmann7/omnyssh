@@ -452,7 +452,7 @@ async function saveGeneral() {
     <Surface class="p-5">
       <h2 class="mb-4 text-sm font-semibold">File Editing</h2>
 
-      {#if generalConfigStore.value}
+      {#if $generalConfigStore}
         <div class="space-y-4">
           <div class="space-y-2">
             <label for="external-editor" class="text-sm font-medium">
@@ -529,6 +529,8 @@ async function saveGeneral() {
             </div>
           </div>
         </div>
+      {:else}
+        <p class="text-xs text-muted">Loading file editing preferences…</p>
       {/if}
     </Surface>
 

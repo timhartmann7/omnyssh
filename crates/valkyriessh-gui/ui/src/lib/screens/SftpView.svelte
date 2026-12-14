@@ -1653,7 +1653,7 @@ async function uploadExternalEdit(): Promise<void> {
       <p class="font-medium">{largeFilePrompt.entry.name}</p>
       <p class="text-sm text-muted">Size: {formatBytes(largeFilePrompt.entry.size)}</p>
       <p class="text-sm text-muted">
-        This exceeds your configured threshold of {generalConfigStore.value?.largeFileMb ?? 5} MB.
+        This exceeds your configured threshold of {$generalConfigStore?.largeFileMb ?? 5} MB.
       </p>
       <p class="text-sm text-muted">
         {#if largeFilePrompt.side === 'remote'}

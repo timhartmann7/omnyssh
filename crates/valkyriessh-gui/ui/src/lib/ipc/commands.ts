@@ -6,6 +6,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { commands } from "#lib/bindings";
 import type {
   ContainerListDto,
+  AiChatDto,
+  AiCommandError,
+  AiHealthDto,
   FileEntryDto,
   GeneralConfigDto,
   HostDto,
@@ -602,3 +605,37 @@ export async function vaultLock(): Promise<VaultState> {
 export async function vaultDecline(): Promise<void> {
   await vaultInvoke<void>("vault_decline");
 }
+
+// ---------------------------------------------------------------------------
+// AI assistant (#17, Phase-2b). Both commands exist since the foundation wave;
+// these wrappers are its first frontend callers. `ai_health` is deterministic
+// (no network), so it can be refreshed at any time.
+// ---------------------------------------------------------------------------
+
+/** Health snapshot for the assistant screen; rejects with the backend's message. */
+export async function getAiHealth(): Promise<AiHealthDto> {
+  const res = await commands.aiHealth();
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** One chat turn, preserving the typed `AiCommandError` so the UI can switch on
+ * `kind` ("assistant is off" vs "endpoint failed") without string-matching. */
+export async function askAssistant(message: string): Promise<AiChatOutcome> {
+  try {
+    const res = await commands.aiChat(message);
+    return res.status === "ok"
+      ? { status: "ok", data: res.data }
+      : { status: "error", error: res.error };
+  } catch (e) {
+    // The generated wrapper rethrows real Errors before reporting structured ones.
+    return {
+      status: "error",
+      error: { kind: "provider", message: e instanceof Error ? e.message : String(e) },
+    };
+  }
+}
+
+export type AiChatOutcome =
+  | { status: "ok"; data: AiChatDto }
+  | { status: "error"; error: AiCommandError };

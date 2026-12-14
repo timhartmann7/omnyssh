@@ -8,6 +8,7 @@ import { writable } from 'svelte/store';
 export type ActiveEntity =
   | { kind: 'dashboard' }
   | { kind: 'snippets' }
+  | { kind: 'assistant' }
   | { kind: 'settings' }
   | { kind: 'session'; id: number };
 
@@ -17,6 +18,8 @@ function createActiveEntity() {
     subscribe,
     selectDashboard: () => set({ kind: 'dashboard' }),
     selectSnippets: () => set({ kind: 'snippets' }),
+    // The AI assistant screen (#17, Phase-2b) — a selector like the others.
+    selectAssistant: () => set({ kind: 'assistant' }),
     selectSettings: () => set({ kind: 'settings' }),
     activateSession: (id: number) => set({ kind: 'session', id })
   };

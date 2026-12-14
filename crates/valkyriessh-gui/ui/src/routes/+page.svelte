@@ -1,5 +1,5 @@
 <!-- Content follows the active entity (tech-gui.md §2): Dashboard, Snippets,
-     Settings, SFTP, or the Terminal Workspace (single or split-pane: side-by-side,
+     Assistant, Settings, SFTP, or the Terminal Workspace (single or split-pane: side-by-side,
      stacked, 2x2). Terminal and SFTP tabs live in a persistent layer so their
      scrollback / byte stream and pane state survive switching layouts or tabs. -->
 <script lang="ts">
@@ -18,6 +18,7 @@
   import AppShell from '#lib/components/AppShell.svelte';
   import Dashboard from '#lib/screens/Dashboard.svelte';
   import Snippets from '#lib/screens/Snippets.svelte';
+  import Assistant from '#lib/screens/Assistant.svelte';
   import Settings from '#lib/screens/Settings.svelte';
   import TerminalView from '#lib/screens/TerminalView.svelte';
   import SftpView from '#lib/screens/SftpView.svelte';
@@ -47,6 +48,7 @@
   const selectorActive = $derived(
     $activeEntity.kind === 'dashboard' ||
       $activeEntity.kind === 'snippets' ||
+      $activeEntity.kind === 'assistant' ||
       $activeEntity.kind === 'settings'
   );
 
@@ -294,6 +296,8 @@
             <Dashboard />
           {:else if $activeEntity.kind === 'snippets'}
             <Snippets />
+          {:else if $activeEntity.kind === 'assistant'}
+            <Assistant />
           {:else if $activeEntity.kind === 'settings'}
             <Settings />
           {/if}

@@ -1694,6 +1694,10 @@ async fn upload_file(
         })
         .await;
     }
+    // Writes are pipelined (russh-sftp >= 2.4): dropping the file without
+    // closing it discards pending write acks, so a successful copy could end
+    // up short on the server. Wait for every write to be confirmed first.
+    let _ = time::timeout(Duration::from_secs(5), remote_file.shutdown()).await;
     copied
 }
 

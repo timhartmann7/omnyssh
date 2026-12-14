@@ -1,6 +1,9 @@
 {
   "extends": "$app/tsconfig",
   "compilerOptions": {
+    "paths": {
+      "#lib/*": ["./src/lib/*"]
+    },
     "allowJs": true,
     "checkJs": true,
     "esModuleInterop": true,
@@ -9,8 +12,7 @@
     "skipLibCheck": true,
     "sourceMap": true,
     "strict": true,
-    "moduleResolution": "bundler",
-    "paths": { "#lib/*": ["./src/lib/*"] }
+    "moduleResolution": "bundler"
   },
   "include": ["src", "*.ts"],
   "exclude": ["node_modules"]

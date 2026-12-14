@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from '@sveltejs/adapter-static';
 import { defineConfig } from 'vite';
@@ -9,8 +8,7 @@ export default defineConfig({
   plugins: [
     sveltekit({
       // SPA: Tauri serves static assets, no Node server (tech-gui.md §3.5).
-      adapter: adapter({ fallback: 'index.html' }),
-      alias: { '#lib': fileURLToPath(new URL('./src/lib', import.meta.url)) }
+      adapter: adapter({ fallback: 'index.html' })
     })
   ],
   clearScreen: false,

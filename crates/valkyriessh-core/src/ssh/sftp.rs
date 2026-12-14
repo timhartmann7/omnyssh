@@ -1737,9 +1737,17 @@ async fn upload_file(
         .await;
     }
     // Writes are pipelined (russh-sftp >= 2.4): dropping the file without
-    // closing it discards pending write acks, so a successful copy could end
-    // up short on the server. Wait for every write to be confirmed first.
-    let _ = time::timeout(Duration::from_secs(5), remote_file.shutdown()).await;
+    // closing it discards pending write acks. A successful copy is not complete
+    // until the server confirms the close (and therefore the pending writes).
+    if copied.is_ok() {
+        time::timeout(Duration::from_secs(5), remote_file.shutdown())
+            .await
+            .map_err(|_| anyhow::anyhow!("timed out waiting for remote upload to close"))?
+            .context("close remote file after upload")?;
+    } else {
+        // Preserve the original copy/cancellation error; cleanup is best effort.
+        let _ = time::timeout(Duration::from_secs(5), remote_file.shutdown()).await;
+    }
     copied
 }
 

@@ -456,9 +456,30 @@ impl WebDAVBackend {
             "cloud-sync URL must be http(s), got {:?}",
             url.scheme()
         );
-        // `http`/`https` are special schemes: the parser already requires a
-        // non-empty host, so `host()` presence is the whole check.
-        anyhow::ensure!(url.host().is_some(), "cloud-sync URL must include a host");
+        let host = url
+            .host_str()
+            .context("cloud-sync URL must include a host")?;
+        anyhow::ensure!(
+            url.username().is_empty() && url.password().is_none(),
+            "cloud-sync credentials must not be embedded in the URL; use the configured username and environment password"
+        );
+        // Basic authentication is reusable: never send it over cleartext HTTP
+        // to a remote server. Plain HTTP is permitted only for local loopback
+        // endpoints used by local deployments and tests.
+        // URL::host_str() retains brackets around IPv6 literals on
+        // supported url crate versions; strip them before parsing the address.
+        let ip_host = host
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .unwrap_or(host);
+        let is_loopback = host.eq_ignore_ascii_case("localhost")
+            || ip_host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback());
+        anyhow::ensure!(
+            url.scheme() == "https" || (url.scheme() == "http" && is_loopback),
+            "cloud-sync remote endpoints must use HTTPS"
+        );
 
         // Defensive clamp: a hand-edited config can neither disable (0) nor
         // unbind the per-request timeout.
@@ -1147,8 +1168,17 @@ mod tests {
     #[test]
     fn webdav_backend_rejects_invalid_urls_at_construction() {
         assert!(WebDAVBackend::new("ftp://files.example/dav", 30, None).is_err());
+        assert!(WebDAVBackend::new("http://dav.example.org/valkyrie", 30, None).is_err());
+        assert!(
+            WebDAVBackend::new("https://alice:secret@dav.example.org/valkyrie", 30, None).is_err()
+        );
         assert!(WebDAVBackend::new("not a url", 30, None).is_err());
         assert!(WebDAVBackend::new("", 30, None).is_err());
+        // Loopback HTTP remains available for local deployments/tests.
+        assert!(WebDAVBackend::new("http://localhost:8080/dav", 30, None).is_ok());
+        assert!(WebDAVBackend::new("http://127.0.0.1:8080/dav", 30, None).is_ok());
+        assert!(WebDAVBackend::new("http://[::1]:8080/dav", 30, None).is_ok());
+        assert!(WebDAVBackend::new("https://dav.example.org/valkyrie", 30, None).is_ok());
     }
 
     #[tokio::test]

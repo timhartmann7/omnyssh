@@ -97,3 +97,27 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
 Phase 1 is fully testable offline: the engine pushes through `LocalDirBackend`
 into a temp dir and pulls back through digest verification — the exact code
 path phase 2 will run against real storage.
+
+## 7. Atomic updates & concurrency (#85)
+
+Reliability rules layered on top of the merge policy:
+
+- **Atomic replacement everywhere local state lives.** The manifest and every
+  `LocalDirBackend` blob are written to a same-directory temp file with a fixed
+  `<name>.tmp` predicate, fsynced, then renamed into place. A crash or disk-full
+  at any point leaves the *previous* version intact; readers never see a torn
+  intermediate. Files are restricted to 0600 on unix before the rename.
+- **Deterministic temp cleanup.** Because the temp name is fixed per target, a
+  leftover from a crashed write is always found and removed before the next
+  replacement of that target — no garbage accumulates, and cleanup never guesses
+  at arbitrary filenames.
+- **Serialized transactions.** Each `SyncEngine::push_entry` holds a per-staging-root
+  lock (shared by every engine instance in the process) across remote PUT +
+  manifest read/merge/write, so two overlapping syncs cannot interleave and drop
+  entries or desync the manifest digest from the stored blob. Entry versions are
+  stamped strictly increasing per id, so newest-wins stays deterministic even for
+  pushes inside the same millisecond. Pulls need no lock: rename atomicity makes
+  every manifest read see exactly one complete version.
+- **Remote-side note.** WebDAV object replacement is atomic per PUT as far as the
+  server guarantees it; cross-process serialization and versioned remote objects
+  remain phase-3 polish (§6).

@@ -19,13 +19,24 @@
 //! [`Manifest`] of {entry id, version timestamp, sha256 of the *plaintext*} —
 //! hashes only, no secrets — and merge is newest-wins per entry with a
 //! deterministic ordering so two machines converge to the same result.
+//!
+//! Reliability (issue #85): every manifest and local-blob replacement is an
+//! atomic temp-file + `fsync` + rename in the *same* directory, leftover temp
+//! files from crashed writes are removed deterministically before the next
+//! replacement, and each [`SyncEngine::push_entry`] runs as one serialized
+//! transaction per staging root so overlapping syncs cannot interleave a
+//! manifest read-modify-write or desynchronize blob and digest.
 
+use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
 use crate::config::app_config::CloudSyncConfig;
 use crate::config::vault;
@@ -185,6 +196,104 @@ fn manifest_path(dir: &Path) -> PathBuf {
     dir.join(MANIFEST_FILE)
 }
 
+// ---------------------------------------------------------------------------
+// Atomic replacement + transaction serialization (issue #85).
+// ---------------------------------------------------------------------------
+
+/// Deterministic temp-file path for atomically replacing `target`: same
+/// directory, `<file name>.tmp` suffix. The fixed name means a leftover from
+/// a crashed write is always found and removed before the next replacement —
+/// cleanup never has to guess, and garbage can never accumulate.
+fn temp_path_for(target: &Path) -> PathBuf {
+    let mut name = target
+        .file_name()
+        .unwrap_or(target.as_os_str())
+        .to_os_string();
+    name.push(".tmp");
+    target.with_file_name(name)
+}
+
+/// Best-effort removal, used for stale crash leftovers and failure cleanup:
+/// it only ever touches the deterministic temp name of a known target, never
+/// a live manifest or blob.
+fn remove_quiet(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+/// Restrictive permissions (0600) for files we are about to rename into place:
+/// sync staging holds digests and ciphertext, so on unix it should never be
+/// world-readable. No-op elsewhere (Windows inherits the user profile ACL).
+fn restrict_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Atomically replace `target` with `bytes`: write a same-directory temp file,
+/// fsync it, then rename into place — atomic on every mainstream filesystem.
+/// A crash or disk-full at any point leaves either the old content or the new
+/// one intact, never a torn intermediate (issue #85); the temp handle is fully
+/// dropped before the rename so Windows cannot hold it open.
+fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = target
+        .parent()
+        .with_context(|| format!("sync file {} has no parent directory", target.display()))?;
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating staging dir {}", dir.display()))?;
+    let tmp = temp_path_for(target);
+    remove_quiet(&tmp); // stale leftover from a crashed write — safe to discard
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .with_context(|| format!("writing sync temp file {}", tmp.display()))?;
+    restrict_permissions(&tmp);
+    let result = (|| -> Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?; // durability *before* the rename: no torn replacement
+        Ok(())
+    })();
+    drop(file); // release the handle before cleanup/rename (Windows share rules)
+    if let Err(e) = result {
+        remove_quiet(&tmp);
+        return Err(e).with_context(|| format!("writing sync temp file {}", tmp.display()));
+    }
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        remove_quiet(&tmp);
+        return Err(e).with_context(|| format!("replacing sync file {}", target.display()));
+    }
+    Ok(())
+}
+
+/// Per-root transaction locks (issue #85): one `tokio::sync::Mutex` per staging
+/// directory, shared by every [`SyncEngine`] in the process that points at it.
+/// Holding it across a whole push makes remote PUT + manifest read/merge/write
+/// a single serialized transaction, so two overlapping syncs can never drop an
+/// entry or interleave their digests with blobs. The registry is keyed by the
+/// canonicalized path; entries are never evicted (bounded by distinct roots).
+static ROOT_LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn transaction_lock(root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let registry = ROOT_LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    // Poison here is benign: the guard only protects a table of mutexes.
+    let mut locks = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        locks
+            .entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
 /// Load the manifest from `dir`; a missing file means "nothing staged yet".
 pub fn load_manifest(dir: &Path) -> Result<Manifest> {
     let path = manifest_path(dir);
@@ -196,14 +305,12 @@ pub fn load_manifest(dir: &Path) -> Result<Manifest> {
     serde_json::from_str(&text).context("sync manifest is not valid JSON")
 }
 
-/// Persist the manifest as pretty-printed JSON under `dir`.
+/// Persist the manifest as pretty-printed JSON under `dir`, atomically:
+/// temp file + fsync + rename (issue #85), so a failure can never leave an
+/// invalid/partial manifest behind — readers always see the previous version.
 pub fn save_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating staging dir {}", dir.display()))?;
     let text = serde_json::to_string_pretty(manifest).context("serializing sync manifest")?;
-    std::fs::write(manifest_path(dir), text)
-        .with_context(|| format!("writing sync manifest {}", dir.display()))?;
-    Ok(())
+    atomic_write_file(&manifest_path(dir), text.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -222,13 +329,20 @@ pub trait SyncBackend: Send + Sync {
 
 /// Plain-directory backend: one file per entry under a root folder. Used by
 /// tests and as the phase-1 "offline dry run" target before real transports.
+/// Blob writes are atomic (same-directory temp + fsync + rename, issue #85)
+/// and serialized per instance, so concurrent pushes of the same entry can
+/// never fight over the deterministic temp name.
 pub struct LocalDirBackend {
     root: PathBuf,
+    write_lock: tokio::sync::Mutex<()>,
 }
 
 impl LocalDirBackend {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            write_lock: tokio::sync::Mutex::new(()),
+        }
     }
 
     /// Reject ids that are not safe path components — the same rule any remote
@@ -258,10 +372,36 @@ fn validate_entry_id(entry_id: &str) -> Result<()> {
 impl SyncBackend for LocalDirBackend {
     async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()> {
         let path = self.blob_path(entry_id)?;
+        let _write = self.write_lock.lock().await;
         tokio::fs::create_dir_all(&self.root).await?;
-        tokio::fs::write(&path, blob)
+        // Atomic replacement (issue #85): deterministic temp name in the same
+        // directory, fsync, then rename — an interrupted write can never leave
+        // a truncated blob; the previous version survives any failure.
+        let tmp = temp_path_for(&path);
+        let _ = tokio::fs::remove_file(&tmp).await; // stale crash leftover: discard
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
             .await
-            .with_context(|| format!("pushing sync blob to {}", path.display()))
+            .with_context(|| format!("writing sync blob temp file {}", tmp.display()))?;
+        restrict_permissions(&tmp); // brief synchronous call: one metadata op
+        let result = async {
+            file.write_all(blob).await?;
+            file.sync_all().await?; // durability before the rename
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        drop(file); // release the handle before cleanup/rename (Windows share rules)
+        if let Err(e) = result {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e).with_context(|| format!("pushing sync blob to {}", path.display()));
+        }
+        if let Err(e) = tokio::fs::rename(&tmp, &path).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e).context(format!("replacing sync blob {}", path.display()));
+        }
+        Ok(())
     }
 
     async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>> {
@@ -449,6 +589,12 @@ fn backend_from_config_with_config_dir(
 
 /// Phase-1 engine: encrypt → push, pull → decrypt → integrity-check, with the
 /// local manifest kept in `staging` and merged newest-wins. No network, no GUI.
+/// Each [`Self::push_entry`] is one serialized transaction per staging root
+/// (issue #85): remote PUT and manifest read/merge/write happen under a
+/// per-root lock shared by every engine instance in the process, so two
+/// overlapping syncs can neither drop entries nor interleave digests with
+/// blobs. [`Self::pull_entry`] needs no lock: the manifest is replaced by an
+/// atomic rename, so a read always sees exactly one complete version.
 pub struct SyncEngine {
     staging: PathBuf,
 }
@@ -467,6 +613,10 @@ impl SyncEngine {
     /// Seal `plaintext`, push it via `backend`, and record a manifest entry
     /// stamped with the current time. Merges newest-wins into any existing
     /// local manifest so concurrent edits from other machines survive.
+    /// Runs as one serialized transaction per staging root (issue #85): the
+    /// remote PUT and the manifest read/merge/write cannot interleave with
+    /// another push, and a failed manifest commit surfaces as an error rather
+    /// than silently disagreeing with the stored blob.
     pub async fn push_entry(
         &self,
         backend: &dyn SyncBackend,
@@ -474,15 +624,21 @@ impl SyncEngine {
         plaintext: &[u8],
         master: &str,
     ) -> Result<()> {
+        // Sealing is pure CPU work — keep it outside the transaction lock.
         let blob = encrypt_blob(plaintext, master)?;
+        let lock = transaction_lock(&self.staging);
+        let _transaction = lock.lock().await;
         backend.push(entry_id, &blob).await?;
 
-        let version_ms = chrono::Utc::now().timestamp_millis();
+        let local = load_manifest(&self.staging)?;
+        // Strictly newer than any existing entry for this id, even when two
+        // pushes land in the same millisecond — the newest-wins merge then
+        // always picks *this* push's digest, matching the blob just stored.
+        let version_ms = next_version_ms(&local, entry_id);
         let entry = ManifestEntry::new(entry_id, plaintext, version_ms);
         let remote = Manifest {
             entries: vec![entry],
         };
-        let local = load_manifest(&self.staging)?;
         save_manifest(&self.staging, &Manifest::merge(&local, &remote))?;
         Ok(())
     }
@@ -514,12 +670,31 @@ impl SyncEngine {
 
     /// Fetch a remote manifest-shaped view and merge it into local staging.
     /// Phase 1 has no remote manifests yet; this is the hook phase 2 uses.
-    pub fn merge_remote(&self, remote: &Manifest) -> Result<Manifest> {
+    /// Serialized under the same per-root transaction lock as [`Self::push_entry`]
+    /// (issue #85), so it cannot interleave with a concurrent push.
+    pub async fn merge_remote(&self, remote: &Manifest) -> Result<Manifest> {
+        let lock = transaction_lock(&self.staging);
+        let _transaction = lock.lock().await;
         let local = load_manifest(&self.staging)?;
         let merged = Manifest::merge(&local, remote);
         save_manifest(&self.staging, &merged)?;
         Ok(merged)
     }
+}
+
+/// Next `version_ms` for `entry_id`: the current time, but strictly newer than
+/// any existing local entry with the same id (issue #85 — two pushes inside one
+/// millisecond must still order deterministically so newest-wins picks the
+/// blob that was actually stored last).
+fn next_version_ms(current: &Manifest, entry_id: &str) -> i64 {
+    let now = chrono::Utc::now().timestamp_millis();
+    let bumped = current
+        .entries
+        .iter()
+        .filter(|e| e.id == entry_id)
+        .map(|e| e.version_ms.saturating_add(1))
+        .max();
+    bumped.map_or(now, |v| now.max(v))
 }
 
 #[cfg(test)]
@@ -1014,5 +1189,202 @@ mod tests {
         let temp = tempfile::tempdir().expect("temporary config root");
         cfg.backend = "local".to_string();
         assert!(backend_from_config_with_config_dir(&cfg, Some(temp.path().to_path_buf())).is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // Issue #85 — atomic replacement and concurrency-safe manifest updates.
+    // -----------------------------------------------------------------------
+
+    /// Two overlapping `push_entry` calls for *different* ids (two separate
+    /// engine instances on the same staging root, released together by a
+    /// barrier over the mock WebDAV server) must both land: the serialized
+    /// transaction can no longer let one manifest write clobber the other.
+    #[tokio::test]
+    async fn concurrent_pushes_for_different_ids_never_lose_entries() {
+        let mock = spawn_mock_webdav(None, None, None);
+        let backend = Arc::new(WebDAVBackend::new(&mock.base_url, 30, None).expect("backend"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        // Two independent engine instances — the lock is per *root*, not
+        // per instance, so they still serialize against each other.
+        let engine_a = Arc::new(SyncEngine::new(&staging));
+        let engine_b = Arc::new(SyncEngine::new(&staging));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let payload_hosts: &[u8] = b"[hosts]\nname = \"srv-a\"\n";
+        let payload_settings: &[u8] = b"[settings]\ntheme = \"obsidian\"\n";
+
+        let mut tasks = Vec::new();
+        for (engine, id, payload) in [
+            (Arc::clone(&engine_a), "hosts", payload_hosts),
+            (Arc::clone(&engine_b), "settings", payload_settings),
+        ] {
+            let backend = Arc::clone(&backend);
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await; // both pushes enter the engine together
+                engine.push_entry(&*backend, id, payload, MASTER).await
+            }));
+        }
+        for task in tasks {
+            task.await.expect("push task").expect("push_entry");
+        }
+
+        // Neither entry was lost: both ids and their exact digests are present.
+        let manifest = load_manifest(&staging).expect("load");
+        assert_eq!(
+            manifest
+                .entries
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["hosts", "settings"],
+            "concurrent pushes must not clobber each other's manifest entry"
+        );
+        for (id, payload) in [("hosts", payload_hosts), ("settings", payload_settings)] {
+            let expected_digest = ManifestEntry::new(id, payload, 0).sha256;
+            let entry = manifest.entries.iter().find(|e| e.id == id).expect("entry");
+            assert_eq!(
+                entry.sha256, expected_digest,
+                "digest of {id} must match its payload"
+            );
+            // And the remote blob round-trips with a passing integrity check.
+            let pulled = engine_a
+                .pull_entry(&*backend, id, MASTER)
+                .await
+                .expect("pull_entry")
+                .expect("blob present");
+            assert_eq!(pulled, payload);
+        }
+    }
+
+    /// Two overlapping pushes for the *same* id: whichever version wins last,
+    /// the stored blob and the manifest digest must describe the same payload —
+    /// serialization removes the PUT/manifest interleaving that used to desync
+    /// them, and the monotonic version keeps newest-wins deterministic.
+    #[tokio::test]
+    async fn concurrent_same_id_pushes_keep_blob_and_digest_consistent() {
+        let mock = spawn_mock_webdav(None, None, None);
+        let backend = Arc::new(WebDAVBackend::new(&mock.base_url, 30, None).expect("backend"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        let engine = Arc::new(SyncEngine::new(&staging));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let payload_one: &[u8] = b"version-one-payload\n";
+        let payload_two: &[u8] = b"version-two-payload\n";
+
+        let mut tasks = Vec::new();
+        for payload in [payload_one, payload_two] {
+            let engine = Arc::clone(&engine);
+            let backend = Arc::clone(&backend);
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                engine.push_entry(&*backend, "hosts", payload, MASTER).await
+            }));
+        }
+        for task in tasks {
+            task.await.expect("push task").expect("push_entry");
+        }
+
+        // The pull integrity check passes ⇒ blob and manifest agree; the result
+        // is whichever serialized push landed last (either payload is valid).
+        let pulled = engine
+            .pull_entry(&*backend, "hosts", MASTER)
+            .await
+            .expect("pull_entry must pass the digest check")
+            .expect("blob present");
+        assert!(
+            pulled == payload_one || pulled == payload_two,
+            "pulled blob must be one of the two pushed versions"
+        );
+    }
+
+    /// Fault injection: a failed manifest replacement (the deterministic temp
+    /// name is blocked by a directory, so `create_new` can never succeed)
+    /// leaves the previous manifest byte-for-byte intact — the old file only
+    /// ever disappears at the atomic rename step.
+    #[test]
+    fn failed_manifest_write_leaves_previous_manifest_intact() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path();
+        let v1 = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"payload-v1", 42)],
+        };
+        save_manifest(staging, &v1).expect("first save");
+
+        std::fs::create_dir(temp_path_for(&manifest_path(staging)))
+            .expect("block the deterministic temp path");
+        let v2 = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"payload-v2", 43)],
+        };
+        assert!(
+            save_manifest(staging, &v2).is_err(),
+            "replacement must fail loudly"
+        );
+
+        // The old manifest survived and still parses.
+        assert_eq!(load_manifest(staging).expect("load"), v1);
+    }
+
+    /// Same guarantee for local blob replacement: a failed push (temp name
+    /// blocked) leaves the previously stored blob untouched.
+    #[tokio::test]
+    async fn failed_blob_write_leaves_previous_blob_intact() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = LocalDirBackend::new(dir.path());
+        let blob_a = encrypt_blob(b"blob-a", MASTER).expect("seal");
+        backend.push("hosts", &blob_a).await.expect("first push");
+
+        std::fs::create_dir(temp_path_for(&dir.path().join("hosts.vsc1")))
+            .expect("block the deterministic temp path");
+        let blob_b = encrypt_blob(b"blob-b", MASTER).expect("seal");
+        assert!(
+            backend.push("hosts", &blob_b).await.is_err(),
+            "push must fail loudly"
+        );
+
+        assert_eq!(
+            backend.pull("hosts").await.expect("pull"),
+            Some(blob_a),
+            "previous blob must survive a failed replacement"
+        );
+    }
+
+    /// Leftover temp files from a crashed write are cleaned up deterministically:
+    /// the next replacement of the same target removes the stale temp (fixed
+    /// name predicate) and renames the fresh content into place.
+    #[test]
+    fn stale_temp_file_is_cleaned_on_next_manifest_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path();
+        let tmp = temp_path_for(&manifest_path(staging));
+        std::fs::write(&tmp, b"torn write from a crashed process").expect("stale temp");
+
+        let manifest = Manifest {
+            entries: vec![ManifestEntry::new("hosts", b"payload", 7)],
+        };
+        save_manifest(staging, &manifest).expect("save over stale temp");
+        assert!(!tmp.exists(), "stale temp must not survive the replacement");
+        assert_eq!(load_manifest(staging).expect("load"), manifest);
+    }
+
+    #[tokio::test]
+    async fn stale_blob_temp_file_is_cleaned_on_next_push() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = LocalDirBackend::new(dir.path());
+        let tmp = temp_path_for(&dir.path().join("hosts.vsc1"));
+        std::fs::write(&tmp, b"torn blob from a crashed process").expect("stale temp");
+
+        let blob = encrypt_blob(b"fresh-blob", MASTER).expect("seal");
+        backend
+            .push("hosts", &blob)
+            .await
+            .expect("push over stale temp");
+        assert!(!tmp.exists(), "stale temp must not survive the replacement");
+        assert_eq!(backend.pull("hosts").await.expect("pull"), Some(blob));
     }
 }

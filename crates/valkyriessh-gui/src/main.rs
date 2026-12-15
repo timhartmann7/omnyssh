@@ -38,6 +38,7 @@ use commands::sftp::{
 use commands::snippets::{
     delete_snippet, execute_snippet, list_snippets, save_snippet, stop_snippet_run,
 };
+use commands::sync::{sync_apply, sync_configure, sync_preview, sync_push, sync_status};
 use commands::terminal::{
     terminal_close, terminal_copy, terminal_open, terminal_paste, terminal_resize, terminal_write,
 };
@@ -194,6 +195,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vault_create,
             vault_lock,
             vault_decline,
+            // Cloud sync (#66, phase 3): the session sync key is a per-call argument,
+            // never stored — see commands/sync.rs.
+            sync_status,
+            sync_configure,
+            sync_preview,
+            sync_apply,
+            sync_push,
             // AI assistant foundation (#17, Phase-2a). Unwired this wave: the Svelte
             // screen comes in a follow-up PR; these commands exist ahead of any caller.
             ai_health,

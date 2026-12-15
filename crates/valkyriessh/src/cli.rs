@@ -31,4 +31,10 @@ pub struct Cli {
     /// Enable verbose debug logging (written to a log file in the config directory).
     #[arg(short, long)]
     pub verbose: bool,
+
+    /// Print the cloud-sync status (#66, phase 3) and exit without launching the TUI.
+    /// Shows the `[cloud-sync]` configuration and the local staging manifest —
+    /// no sync key is needed (the manifest carries digests only).
+    #[arg(long)]
+    pub sync_status: bool,
 }

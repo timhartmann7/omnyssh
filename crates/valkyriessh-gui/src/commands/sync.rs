@@ -1,0 +1,222 @@
+//! Cloud-sync IPC commands (#66, phase 3): status, configure, preview, apply and
+//! push over the core `user_sync` orchestration (design doc §4-§5). The session
+//! sync key is taken **per call** and passed straight through to the core — it is
+//! never stored in state, config, or any log line. Everything else here is thin:
+//! validate input, call the core, return a DTO or a plain-string error (the same
+//! discipline as `vault.rs`).
+
+use serde::Serialize;
+use tauri::State;
+
+use crate::state::GuiState;
+use valkyriessh_core::config::app_config::{
+    load_app_config, save_cloud_sync_config, CloudSyncConfig,
+};
+use valkyriessh_core::sync::{
+    backend_from_config, load_manifest, staging_dir, SyncBackend, SyncEngine,
+};
+use valkyriessh_core::user_sync::{
+    apply_import, build_export_bundle, plan_import, pull_payloads, push_allowlisted, ImportAction,
+    ImportPaths, SyncedSettings,
+};
+
+/// The current `[cloud-sync]` configuration for the settings screen. The sync key
+/// is never part of this — it exists only as a per-call argument below.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncStatusDto {
+    pub enabled: bool,
+    /// `"local"` or `"webdav"`.
+    pub backend: String,
+    /// WebDAV base URL; empty for the local backend.
+    pub url: String,
+    /// Basic-auth username (not a secret); empty means anonymous access.
+    pub username: String,
+    /// Whether `VALKYRIESSH_WEBDAV_PASSWORD` is set in this process — a username
+    /// without it makes every WebDAV call fail with an actionable message.
+    pub webdav_password_available: bool,
+}
+
+/// One planned import change for the preview list — rendered verbatim from the
+/// core's [`ImportAction::summary`]; nothing is written before the user has seen it.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncChangeDto {
+    pub entry_id: String,
+    /// Human-readable one-liner ("overwrite local copy with synced version", …).
+    pub summary: String,
+    /// True when the local copy drifted since the last sync and apply requires
+    /// explicit confirmation before touching it.
+    pub is_conflict: bool,
+}
+
+/// The full preview of an import: every allowlisted change plus whether any
+/// conflict needs confirming ([`crate::user_sync::SyncPlan`] mapped to wire shape).
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPreviewDto {
+    pub changes: Vec<SyncChangeDto>,
+    /// How many changes are conflicts requiring confirmation.
+    pub conflict_count: usize,
+    /// True when at least one change would modify local state.
+    pub has_local_changes: bool,
+}
+
+/// Outcome of an applied import — reported to the user verbatim.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncImportReportDto {
+    /// Entry ids whose local state changed.
+    pub applied: Vec<String>,
+    /// Entry ids intentionally left alone (unchanged / reference-only / unconfirmed).
+    pub skipped: Vec<String>,
+}
+
+fn status_from_config(config: &CloudSyncConfig) -> CloudSyncStatusDto {
+    CloudSyncStatusDto {
+        enabled: config.enabled,
+        backend: config.backend.clone(),
+        url: config.url.clone(),
+        username: config.username.clone(),
+        webdav_password_available: valkyriessh_core::sync::webdav_password_from_env().is_some(),
+    }
+}
+
+/// Build the engine + backend pair every sync call needs. Fails with the core's
+/// actionable message when the section is disabled, the backend is unknown, or a
+/// WebDAV credential is missing.
+fn sync_engine() -> Result<(SyncEngine, Box<dyn SyncBackend>), String> {
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    let staging = staging_dir()
+        .ok_or_else(|| "cannot locate the cloud-sync staging directory".to_string())?;
+    let backend = backend_from_config(&app.cloud_sync).map_err(|e| e.to_string())?;
+    Ok((SyncEngine::new(staging), backend))
+}
+
+/// Current cloud-sync configuration. Safe to call at any time; never touches the
+/// network and never needs the sync key (the manifest carries digests only).
+#[tauri::command]
+#[specta::specta]
+pub fn sync_status() -> Result<CloudSyncStatusDto, String> {
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    Ok(status_from_config(&app.cloud_sync))
+}
+
+/// Persist the `[cloud-sync]` preferences (settings screen). The timeout is not
+/// exposed here — it stays whatever the config already carries, clamped by
+/// [`CloudSyncConfig::sanitized`]. A WebDAV backend without a URL is rejected
+/// before anything is written.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_configure(
+    enabled: bool,
+    backend: String,
+    url: String,
+    username: String,
+) -> Result<CloudSyncStatusDto, String> {
+    match backend.as_str() {
+        "local" | "webdav" => {}
+        other => {
+            return Err(format!(
+                "unknown cloud-sync backend {other:?} (expected \"local\" or \"webdav\")"
+            ))
+        }
+    }
+    if backend == "webdav" && url.trim().is_empty() {
+        return Err("the webdav backend requires a URL".to_string());
+    }
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    let next = CloudSyncConfig {
+        enabled,
+        backend,
+        url: url.trim().to_string(),
+        username: username.trim().to_string(),
+        timeout_secs: app.cloud_sync.timeout_secs,
+    }
+    .sanitized();
+    save_cloud_sync_config(&next).map_err(|e| e.to_string())?;
+    Ok(status_from_config(&next))
+}
+
+/// Pull every allowlisted entry and describe what an import would do locally.
+/// Pure preview: no writes happen here, which is what makes it trustworthy. The
+/// session sync key decrypts the pulled blobs and is dropped when this returns.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_preview(master_key: String) -> Result<SyncPreviewDto, String> {
+    let (engine, backend) = sync_engine()?;
+    let payloads = pull_payloads(&engine, backend.as_ref(), &master_key)
+        .await
+        .map_err(|e| e.to_string())?;
+    let manifest = load_manifest(engine.staging_dir()).map_err(|e| e.to_string())?;
+    let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
+    let plan = plan_import(&manifest, &payloads, &paths);
+    Ok(SyncPreviewDto {
+        changes: plan
+            .changes
+            .iter()
+            .map(|change| SyncChangeDto {
+                entry_id: change.entry_id.clone(),
+                summary: change.action.summary(),
+                is_conflict: matches!(change.action, ImportAction::Conflict { .. }),
+            })
+            .collect(),
+        conflict_count: plan.conflicts().len(),
+        has_local_changes: plan.has_local_changes(),
+    })
+}
+
+/// Apply a previewed import. `confirm_conflicts` must be true when the plan
+/// carries conflicts — apply then refuses outright otherwise, so an unconfirmed
+/// overwrite can never happen silently (design doc invariant 3). The key is only
+/// borrowed for decryption and dropped on return.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_apply(
+    master_key: String,
+    confirm_conflicts: bool,
+) -> Result<SyncImportReportDto, String> {
+    let (engine, backend) = sync_engine()?;
+    let payloads = pull_payloads(&engine, backend.as_ref(), &master_key)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Planning and applying touch the disk (atomic writes + the config
+    // transaction lock) — blocking work on a blocking task (§3.4).
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let manifest = load_manifest(engine.staging_dir()).map_err(|e| e.to_string())?;
+        let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
+        let plan = plan_import(&manifest, &payloads, &paths);
+        let report =
+            apply_import(&plan, &payloads, &paths, confirm_conflicts).map_err(|e| e.to_string())?;
+        Ok::<SyncImportReportDto, String>(SyncImportReportDto {
+            applied: report.applied,
+            skipped: report.skipped,
+        })
+    })
+    .await
+    .map_err(|e| format!("sync apply task failed: {e}"))??;
+    Ok(report)
+}
+
+/// Push this machine's allowlisted state (hosts, settings subset, vault host-name
+/// references) through the engine. Only ids in the core allowlist can ever be
+/// pushed; host secrets and vault secrets are filtered out upstream
+/// (`crate::user_sync`), and this command never sees a plaintext secret it
+/// could store — the sync key is borrowed for sealing only.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_push(
+    master_key: String,
+    state: State<'_, GuiState>,
+) -> Result<Vec<String>, String> {
+    let hosts = state.host_records();
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    let settings = SyncedSettings::from_config(&app);
+    let refs = state.vault_reference_names(&hosts);
+    let bundle =
+        build_export_bundle(&hosts, Some(&settings), Some(&refs)).map_err(|e| e.to_string())?;
+    let (engine, backend) = sync_engine()?;
+    push_allowlisted(&engine, backend.as_ref(), &master_key, &bundle)
+        .await
+        .map_err(|e| e.to_string())
+}

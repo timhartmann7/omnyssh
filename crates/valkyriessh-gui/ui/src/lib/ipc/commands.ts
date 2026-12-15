@@ -10,6 +10,7 @@ import type {
   AiCommandError,
   AiHealthDto,
   ConfirmationsConfigDto,
+  CloudSyncStatusDto,
   FileEntryDto,
   GeneralConfigDto,
   HostDto,
@@ -17,7 +18,9 @@ import type {
   PuttySessionDto,
   SnippetDto,
   SyncFileInputDto,
+  SyncImportReportDto,
   SyncPlanDto,
+  SyncPreviewDto,
   SystemdListDto,
   ThresholdConfigDto,
   TerminalBytes,
@@ -684,3 +687,52 @@ export async function askAssistant(message: string): Promise<AiChatOutcome> {
 export type AiChatOutcome =
   | { status: "ok"; data: AiChatDto }
   | { status: "error"; error: AiCommandError };
+
+// ---------------------------------------------------------------------------
+// Cloud sync (#66, phase 3). The session sync key is a per-call argument — it is
+// never persisted anywhere in the frontend; components hold it only for the
+// duration of one preview/apply/push and drop it afterwards.
+// ---------------------------------------------------------------------------
+
+/** Current `[cloud-sync]` configuration; safe to call any time, no sync key needed. */
+export async function loadSyncStatus(): Promise<CloudSyncStatusDto> {
+  const res = await commands.syncStatus();
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Persist the cloud-sync preferences (enable toggle, backend, URL, username). */
+export async function saveSyncConfig(
+  enabled: boolean,
+  backend: string,
+  url: string,
+  username: string,
+): Promise<CloudSyncStatusDto> {
+  const res = await commands.syncConfigure(enabled, backend, url, username);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Preview what an import would do locally — pure, nothing is written. */
+export async function previewSync(masterKey: string): Promise<SyncPreviewDto> {
+  const res = await commands.syncPreview(masterKey);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Apply a previewed import; `confirmConflicts` must be true when the plan has conflicts. */
+export async function applySync(
+  masterKey: string,
+  confirmConflicts: boolean,
+): Promise<SyncImportReportDto> {
+  const res = await commands.syncApply(masterKey, confirmConflicts);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Push this machine's allowlisted state (hosts, settings, vault host-name refs). */
+export async function pushSync(masterKey: string): Promise<string[]> {
+  const res = await commands.syncPush(masterKey);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}

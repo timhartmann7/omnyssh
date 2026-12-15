@@ -12,7 +12,7 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use valkyriessh_core::config::vault::{FileVault, SecretStore};
 use valkyriessh_core::event::{CoreEvent, SessionId, TransferId};
-use valkyriessh_core::ssh::client::Host;
+use valkyriessh_core::ssh::client::{Host, HostSource};
 use valkyriessh_core::ssh::pool::PollManager;
 use valkyriessh_core::ssh::pty::PtyManager;
 use valkyriessh_core::ssh::sftp::{SftpCommand, SftpManager};
@@ -268,6 +268,29 @@ impl GuiState {
         match slot.as_ref() {
             Some(vault) if vault.is_unlocked() => vault.lookup(name).ok().flatten(),
             _ => None,
+        }
+    }
+
+    /// Snapshot the cached hosts as full records for a backend-only export (the
+    /// cloud-sync push filters secrets upstream — `crate::user_sync` — so nothing
+    /// here crosses the IPC boundary).
+    pub fn host_records(&self) -> Vec<Host> {
+        self.hosts.read().expect("hosts lock poisoned").clone()
+    }
+
+    /// Names of hosts that have a secret in this session's *unlocked* vault —
+    /// reference information only (design doc §1): the secrets themselves never
+    /// leave this method. A locked or unavailable vault yields an empty list.
+    pub fn vault_reference_names(&self, hosts: &[Host]) -> Vec<String> {
+        let slot = self.vault.lock().expect("vault lock poisoned");
+        match slot.as_ref() {
+            Some(vault) if vault.is_unlocked() => hosts
+                .iter()
+                .filter(|h| h.source == HostSource::Manual)
+                .filter(|h| vault.lookup(&h.name).ok().flatten().is_some())
+                .map(|h| h.name.clone())
+                .collect(),
+            _ => Vec::new(),
         }
     }
 

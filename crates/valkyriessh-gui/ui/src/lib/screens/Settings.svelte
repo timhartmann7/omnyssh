@@ -4,7 +4,7 @@
   // and the update preferences (`check_on_startup`) + a manual update check. Update prefs
   // persist to the shared config via `save_update_config`; the rest are frontend prefs.
   import { onMount } from 'svelte';
-  import type { UpdateConfigDto } from '#lib/bindings';
+  import type { CloudSyncStatusDto, SyncPreviewDto, UpdateConfigDto } from '#lib/bindings';
   import { Surface, Icon } from '#lib/theme';
   import Select from '#lib/components/Select.svelte';
   import { theme } from '#lib/stores/theme';
@@ -28,6 +28,11 @@
   } from '#lib/stores/notifications';
   import {
     checkUpdate,
+    loadSyncStatus,
+    previewSync,
+    applySync,
+    pushSync,
+    saveSyncConfig,
     loadUpdateConfig,
     saveUpdateConfig,
     saveGeneralConfig
@@ -67,9 +72,104 @@
     | { kind: 'error'; message: string };
   let check = $state<CheckState>({ kind: 'idle' });
 
+  // Cloud sync (#66 phase 3): the [cloud-sync] config lives in the shared config;
+  // the session sync key is held in memory only for the duration of one call —
+  // never written to storage, config, or logs (design doc §2).
+  let syncStatus = $state<CloudSyncStatusDto | null>(null);
+  let syncEnabled = $state(false);
+  let syncBackend = $state('local');
+  let syncUrl = $state('');
+  let syncUsername = $state('');
+  let syncKey = $state('');
+  let syncBusy = $state(false);
+  let syncError = $state<string | null>(null);
+  let syncNotice = $state<string | null>(null);
+  let syncPreviewResult = $state<SyncPreviewDto | null>(null);
+
+  function applySyncStatus(status: CloudSyncStatusDto): void {
+    syncStatus = status;
+    syncEnabled = status.enabled;
+    syncBackend = status.backend;
+    syncUrl = status.url;
+    syncUsername = status.username;
+  }
+
+  async function saveSyncPrefs(): Promise<void> {
+    syncBusy = true;
+    syncError = null;
+    syncNotice = null;
+    try {
+      applySyncStatus(
+        await saveSyncConfig(syncEnabled, syncBackend, syncUrl.trim(), syncUsername.trim())
+      );
+      syncNotice = 'Cloud-sync settings saved.';
+    } catch (e) {
+      syncError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  async function runSyncPreview(): Promise<void> {
+    if (syncKey === '') {
+      syncError = 'Enter the session sync key to preview.';
+      return;
+    }
+    syncBusy = true;
+    syncError = null;
+    syncNotice = null;
+    syncPreviewResult = null;
+    try {
+      syncPreviewResult = await previewSync(syncKey);
+    } catch (e) {
+      syncError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  // The rendered preview above *is* the confirmation surface: Apply only exists
+  // after a preview, and conflicts are confirmed explicitly by this click.
+  async function runSyncApply(): Promise<void> {
+    if (syncPreviewResult === null) return;
+    syncBusy = true;
+    syncError = null;
+    syncNotice = null;
+    try {
+      const report = await applySync(syncKey, syncPreviewResult.conflictCount > 0);
+      syncNotice = `Import applied — ${report.applied.length} updated, ${report.skipped.length} skipped.`;
+      syncPreviewResult = null;
+    } catch (e) {
+      syncError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  async function runSyncPush(): Promise<void> {
+    if (syncKey === '') {
+      syncError = 'Enter the session sync key to push.';
+      return;
+    }
+    syncBusy = true;
+    syncError = null;
+    syncNotice = null;
+    try {
+      const pushed = await pushSync(syncKey);
+      syncNotice = `Pushed: ${pushed.join(', ')}.`;
+    } catch (e) {
+      syncError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
   onMount(async () => {
     // Not awaited, so the update prefs never wait on it; a failed read leaves the row out.
     installedVersion().then((v) => (version = v), () => {});
+    // Cloud sync: a failed read leaves just this section in an error state and
+    // never hides the rest of the settings.
+    loadSyncStatus().then(applySyncStatus, (e) => (syncError = message(e)));
     try {
       updateConfig = await loadUpdateConfig();
       const config = await generalConfigStore.load();
@@ -725,6 +825,160 @@ async function saveGeneral() {
           </button>
         </div>
       </div>
+    </Surface>
+
+    <!-- Cloud sync (#66 phase 3): opt-in [cloud-sync] config plus a session-keyed
+         preview → confirm import flow. The sync key lives in this form field only
+         for the duration of a call — never stored (design doc §2). -->
+    <Surface class="p-5">
+      <h2 class="mb-3 text-sm font-semibold">Cloud Sync</h2>
+      {#if syncStatus === null}
+        <p class="text-xs text-muted">Loading cloud-sync settings…</p>
+      {:else}
+        <div class="space-y-4">
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <p class="text-sm">Enable cloud sync</p>
+              <p class="text-xs text-muted">
+                Sync allowlisted state (hosts, settings subset) across devices. Secrets never sync.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={syncEnabled}
+              aria-label="Enable cloud sync"
+              disabled={syncBusy}
+              onclick={() => {
+                syncEnabled = !syncEnabled;
+                void saveSyncPrefs();
+              }}
+              class="relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {syncEnabled
+                ? 'bg-accent'
+                : 'bg-surface-inset'}"
+            >
+              <span
+                class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {syncEnabled
+                  ? 'left-[1.375rem]'
+                  : 'left-0.5'}"
+              ></span>
+            </button>
+          </div>
+
+          <div class="grid gap-3 border-t border-default pt-4 sm:grid-cols-2">
+            <div>
+              <label for="sync-backend" class="mb-1 block text-sm">Backend</label>
+              <Select
+                id="sync-backend"
+                bind:value={syncBackend}
+                disabled={syncBusy}
+                aria-label="Cloud-sync backend"
+                class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm"
+                onchange={() => void saveSyncPrefs()}
+              >
+                <option value="local">Local directory (offline)</option>
+                <option value="webdav">WebDAV</option>
+              </Select>
+            </div>
+            <div>
+              <label for="sync-url" class="mb-1 block text-sm">WebDAV URL</label>
+              <input
+                id="sync-url"
+                type="text"
+                bind:value={syncUrl}
+                disabled={syncBusy || syncBackend !== 'webdav'}
+                onchange={() => void saveSyncPrefs()}
+                placeholder="https://dav.example.org/valkyrie"
+                class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50"
+              />
+            </div>
+            <div>
+              <label for="sync-username" class="mb-1 block text-sm">WebDAV username</label>
+              <input
+                id="sync-username"
+                type="text"
+                bind:value={syncUsername}
+                disabled={syncBusy || syncBackend !== 'webdav'}
+                onchange={() => void saveSyncPrefs()}
+                placeholder="empty = anonymous"
+                class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50"
+              />
+            </div>
+          </div>
+          {#if syncStatus.backend === 'webdav' && syncStatus.username !== '' && !syncStatus.webdavPasswordAvailable}
+            <p class="text-xs text-status-warn">
+              A WebDAV username is set but VALKYRIESSH_WEBDAV_PASSWORD is not exported — start the
+              app with that environment variable (the password is never stored in the config).
+            </p>
+          {/if}
+
+          <div class="space-y-3 border-t border-default pt-4">
+            <div>
+              <label for="sync-key" class="mb-1 block text-sm">Session sync key</label>
+              <input
+                id="sync-key"
+                type="password"
+                autocomplete="off"
+                bind:value={syncKey}
+                placeholder="Entered per call — never stored"
+                class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm"
+              />
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                disabled={syncBusy || !syncEnabled}
+                onclick={runSyncPreview}
+              >
+                Preview import
+              </button>
+              <button
+                type="button"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                disabled={syncBusy || !syncEnabled}
+                onclick={runSyncPush}
+              >
+                Push this device
+              </button>
+              {#if syncPreviewResult !== null}
+                <button
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  disabled={syncBusy}
+                  onclick={runSyncApply}
+                >
+                  {syncPreviewResult.conflictCount > 0 ? 'Apply import (confirm overwrite)' : 'Apply import'}
+                </button>
+              {/if}
+            </div>
+            {#if syncPreviewResult !== null}
+              <ul class="space-y-1 text-xs">
+                {#each syncPreviewResult.changes as change (change.entryId)}
+                  <li class="flex items-start gap-2">
+                    <span class="shrink-0 font-mono text-muted">{change.entryId}</span>
+                    <span class={change.isConflict ? 'text-status-warn' : 'text-muted'}>{change.summary}</span>
+                  </li>
+                {/each}
+              </ul>
+              {#if syncPreviewResult.conflictCount > 0}
+                <p class="text-xs text-status-warn">
+                  {syncPreviewResult.conflictCount} conflict(s) — local copies were edited since the last
+                  sync; Apply overwrites them after your confirmation.
+                </p>
+              {:else if !syncPreviewResult.hasLocalChanges}
+                <p class="text-xs text-muted">Nothing to import — local state already matches.</p>
+              {/if}
+            {/if}
+            {#if syncError !== null}
+              <p class="text-xs text-status-warn">{syncError}</p>
+            {/if}
+            {#if syncNotice !== null}
+              <p class="text-xs text-muted">{syncNotice}</p>
+            {/if}
+          </div>
+        </div>
+      {/if}
     </Surface>
 
     <!-- About: selectable, so the version can be pasted into a bug report -->

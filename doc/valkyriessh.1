@@ -4,7 +4,7 @@
 .SH NAME
 valkyriessh \- TUI SSH dashboard & server manager
 .SH SYNOPSIS
-\fBvalkyriessh\fR [\fB\-c\fR|\fB\-\-config\fR] [\fB\-t\fR|\fB\-\-theme\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBvalkyriessh\fR [\fB\-c\fR|\fB\-\-config\fR] [\fB\-t\fR|\fB\-\-theme\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-sync\-status\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .SH DESCRIPTION
 TUI SSH dashboard & server manager
 .SH OPTIONS
@@ -21,6 +21,9 @@ The chosen theme is saved to the config file, so it persists on the next run wit
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Enable verbose debug logging (written to a log file in the config directory)
+.TP
+\fB\-\-sync\-status\fR
+Print the cloud\-sync status (#66, phase 3) and exit without launching the TUI. Shows the `[cloud\-sync]` configuration and the local staging manifest — no sync key is needed (the manifest carries digests only)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)

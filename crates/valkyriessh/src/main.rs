@@ -93,6 +93,16 @@ async fn main() -> anyhow::Result<()> {
             }
         };
 
+    // `--sync-status` (#66, phase 3): report the cloud-sync state and exit before
+    // any terminal handling — no TUI, no sync key (the manifest carries digests only).
+    if cli.sync_status {
+        if let Err(e) = print_sync_status(&app_config) {
+            eprintln!("sync status failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // Apply CLI theme override if provided and save it to config.
     if let Some(ref theme) = cli.theme {
         if valkyriessh_core::config::app_config::UiConfig::is_valid_theme(theme) {
@@ -126,4 +136,51 @@ async fn main() -> anyhow::Result<()> {
     drop(_guard);
 
     result
+}
+
+/// Print the cloud-sync status for `--sync-status` (#66, phase 3): the
+/// `[cloud-sync]` configuration plus the local staging manifest (ids, versions,
+/// tombstones). Digests only — no sync key, no secrets, nothing written.
+fn print_sync_status(
+    config: &valkyriessh_core::config::app_config::AppConfig,
+) -> anyhow::Result<()> {
+    use valkyriessh_core::sync::{load_manifest, staging_dir};
+
+    let cs = &config.cloud_sync;
+    println!(
+        "cloud sync: {}",
+        if cs.enabled { "enabled" } else { "disabled" }
+    );
+    println!("  backend:  {}", cs.backend);
+    if !cs.url.is_empty() {
+        println!("  url:      {}", cs.url);
+    }
+    if !cs.username.is_empty() {
+        let password_set = valkyriessh_core::sync::webdav_password_from_env().is_some();
+        println!(
+            "  username: {} (password env: {})",
+            cs.username,
+            if password_set {
+                "set"
+            } else {
+                "MISSING — export VALKYRIESSH_WEBDAV_PASSWORD"
+            }
+        );
+    }
+    match staging_dir() {
+        Some(dir) => {
+            let manifest = load_manifest(&dir)?;
+            if manifest.entries.is_empty() {
+                println!("  staged entries: none");
+            } else {
+                println!("  staged entries:");
+                for entry in &manifest.entries {
+                    let state = if entry.deleted { " [deleted]" } else { "" };
+                    println!("    {} (v{}){}", entry.id, entry.version_ms, state);
+                }
+            }
+        }
+        None => println!("  staging dir: unavailable on this platform"),
+    }
+    Ok(())
 }

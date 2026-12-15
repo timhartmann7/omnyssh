@@ -938,6 +938,74 @@ async vaultDecline() : Promise<void> {
     await TAURI_INVOKE("vault_decline");
 },
 /**
+ * Current cloud-sync configuration. Safe to call at any time; never touches the
+ * network and never needs the sync key (the manifest carries digests only).
+ */
+async syncStatus() : Promise<Result<CloudSyncStatusDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Persist the `[cloud-sync]` preferences (settings screen). The timeout is not
+ * exposed here — it stays whatever the config already carries, clamped by
+ * [`CloudSyncConfig::sanitized`]. A WebDAV backend without a URL is rejected
+ * before anything is written.
+ */
+async syncConfigure(enabled: boolean, backend: string, url: string, username: string) : Promise<Result<CloudSyncStatusDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_configure", { enabled, backend, url, username }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Pull every allowlisted entry and describe what an import would do locally.
+ * Pure preview: no writes happen here, which is what makes it trustworthy. The
+ * session sync key decrypts the pulled blobs and is dropped when this returns.
+ */
+async syncPreview(masterKey: string) : Promise<Result<SyncPreviewDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_preview", { masterKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Apply a previewed import. `confirm_conflicts` must be true when the plan
+ * carries conflicts — apply then refuses outright otherwise, so an unconfirmed
+ * overwrite can never happen silently (design doc invariant 3). The key is only
+ * borrowed for decryption and dropped on return.
+ */
+async syncApply(masterKey: string, confirmConflicts: boolean) : Promise<Result<SyncImportReportDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_apply", { masterKey, confirmConflicts }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Push this machine's allowlisted state (hosts, settings subset, vault host-name
+ * references) through the engine. Only ids in the core allowlist can ever be
+ * pushed; host secrets and vault secrets are filtered out upstream
+ * (`crate::user_sync`), and this command never sees a plaintext secret it
+ * could store — the sync key is borrowed for sealing only.
+ */
+async syncPush(masterKey: string) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_push", { masterKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Health snapshot for the (future) assistant screen (#17). Deterministic — this never
  * touches the network, so it is safe to call at any time.
  */
@@ -1076,6 +1144,28 @@ export type AiErrorKindDto =
  * Deterministic — no network call happens here.
  */
 export type AiHealthDto = { enabled: boolean; endpointLoopback: boolean; privacyWarning: string | null; capabilities: AiCapabilitiesDto | null }
+/**
+ * The current `[cloud-sync]` configuration for the settings screen. The sync key
+ * is never part of this — it exists only as a per-call argument below.
+ */
+export type CloudSyncStatusDto = { enabled: boolean; 
+/**
+ * `"local"` or `"webdav"`.
+ */
+backend: string; 
+/**
+ * WebDAV base URL; empty for the local backend.
+ */
+url: string; 
+/**
+ * Basic-auth username (not a secret); empty means anonymous access.
+ */
+username: string; 
+/**
+ * Whether `VALKYRIESSH_WEBDAV_PASSWORD` is set in this process — a username
+ * without it makes every WebDAV call fail with an actionable message.
+ */
+webdavPasswordAvailable: boolean }
 export type CommandError = { message: string }
 /**
  * Confirmation preferences (issue 141), mirrors core `ConfirmationsConfig`. Outbound
@@ -1340,9 +1430,48 @@ export type SnippetResult = { hostName: string; snippetName: string; ok: boolean
  * names are lowercase (`global`, `host`).
  */
 export type SnippetScopeDto = "global" | "host"
+/**
+ * One planned import change for the preview list — rendered verbatim from the
+ * core's [`ImportAction::summary`]; nothing is written before the user has seen it.
+ */
+export type SyncChangeDto = { entryId: string; 
+/**
+ * Human-readable one-liner ("overwrite local copy with synced version", …).
+ */
+summary: string; 
+/**
+ * True when the local copy drifted since the last sync and apply requires
+ * explicit confirmation before touching it.
+ */
+isConflict: boolean }
 export type SyncEntryDto = { relativePath: string; kind: string; sourceSize: number | null; targetSize: number | null; sourceMtime: number | null; targetMtime: number | null }
 export type SyncFileInputDto = { relativePath: string; size: number; mtime?: number | null }
+/**
+ * Outcome of an applied import — reported to the user verbatim.
+ */
+export type SyncImportReportDto = { 
+/**
+ * Entry ids whose local state changed.
+ */
+applied: string[]; 
+/**
+ * Entry ids intentionally left alone (unchanged / reference-only / unconfirmed).
+ */
+skipped: string[] }
 export type SyncPlanDto = { direction: string; localRoot: string; remoteRoot: string; entries: SyncEntryDto[]; newCount: number; changedCount: number; unchangedCount: number; targetOnlyCount: number }
+/**
+ * The full preview of an import: every allowlisted change plus whether any
+ * conflict needs confirming ([`crate::user_sync::SyncPlan`] mapped to wire shape).
+ */
+export type SyncPreviewDto = { changes: SyncChangeDto[]; 
+/**
+ * How many changes are conflicts requiring confirmation.
+ */
+conflictCount: number; 
+/**
+ * True when at least one change would modify local state.
+ */
+hasLocalChanges: boolean }
 export type SystemdListDto = { available: boolean; units: SystemdUnitDto[] }
 export type SystemdUnitDto = { name: string; loadState: string; activeState: string; subState: string; description: string }
 /**

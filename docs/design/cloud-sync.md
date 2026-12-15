@@ -91,8 +91,33 @@ simple: one blob per entry id, last push wins remotely, merge happens locally).
 | Phase | Scope | Status |
 |---|---|---|
 | **1 — this change** | `sync.rs` engine: `VSC1` blob crypto (reusing vault helpers), manifest type + JSON staging persistence, `SyncBackend` trait + `LocalDirBackend`, newest-wins merge, unit tests (round-trip, GCM tamper detection, merge ordering). **No network, no GUI/IPC wiring.** | done |
-| 2 — transport & UI | WebDAV/S3 backends behind the same trait; settings screen ("sync key", backend URL); IPC bindings for TUI/GUI. | planned |
-| 3 — polish | Tombstones/deletes, conflict surfacing, periodic background sync with opt-in toggle, per-entry selective sync. | planned |
+| 2 — transport & UI | WebDAV/S3 backends behind the same trait; settings screen ("sync key", backend URL); IPC bindings for TUI/GUI. | done (WebDAV + HTTPS guard #84; `[cloud-sync]` config persistence) |
+| 3 — user-facing sync | Tombstones/deletes, conflict surfacing with preview→confirm, GUI settings section, TUI status flag. | in progress — this change |
+
+### Phase-3 delivery (issue #66)
+
+- **Tombstones** (§5): `ManifestEntry.deleted` propagates newest-wins;
+  `SyncEngine::push_tombstone` records a deletion under the transaction lock and
+  leaves the remote blob in place — other devices apply it by clearing their
+  local copy.
+- **User-facing orchestration** (`user_sync.rs`): allowlisted export (only
+  `hosts`, `settings`, `vault-refs`; host/vault secrets are filtered out at the
+  only exit to a backend, proven by tests), per-session sync key borrowed never
+  stored, `plan_import` preview (create / unchanged / overwrite / conflict /
+  delete / reference-only), `apply_import` that refuses unconfirmed conflicts,
+  and tombstone-aware reconcile.
+- **GUI** (#66): `sync_status` / `sync_configure` / `sync_preview` /
+  `sync_apply` / `sync_push` commands take the session sync key per call — it is
+  never stored in state, config, or logs. The Settings screen gained a cloud-sync
+  section with an enable toggle, backend select, URL/username fields, and a
+  preview→confirm import flow with explicit conflict confirmation.
+- **TUI**: `--sync-status` prints the `[cloud-sync]` configuration and the local
+  staging manifest (digests only) and exits — no sync key required.
+
+Deferred from phase 3 (tracked as follow-ups): remote-manifest fetch over WebDAV
+(today previews merge against the *local* staging manifest), a vault enumeration
+API (vault-refs rides on `GuiState` lookup for now), selective per-entry sync,
+and opt-in background periodic sync.
 
 Phase 1 is fully testable offline: the engine pushes through `LocalDirBackend`
 into a temp dir and pulls back through digest verification — the exact code

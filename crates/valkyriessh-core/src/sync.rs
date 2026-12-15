@@ -126,6 +126,14 @@ pub struct ManifestEntry {
     pub version_ms: i64,
     /// Lowercase hex sha256 of the plaintext payload.
     pub sha256: String,
+    /// Delete marker (phase 3, issue #66): this entry was removed on the
+    /// machine that stamped it. A tombstone carries no digest — the empty
+    /// string is a placeholder, never verified against a blob. Newest-wins
+    /// merge treats a tombstone exactly like any newer version, so deletions
+    /// propagate across devices; the remote ciphertext blob itself is left in
+    /// place (the manifest is the authority on "deleted", not the object store).
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 impl ManifestEntry {
@@ -136,6 +144,18 @@ impl ManifestEntry {
             id: id.into(),
             version_ms,
             sha256: hex_lower(&digest),
+            deleted: false,
+        }
+    }
+
+    /// A deletion marker for `entry_id` stamped at `version_ms`: no payload,
+    /// no digest (phase 3 tombstone semantics — design doc §5).
+    pub fn deleted(id: impl Into<String>, version_ms: i64) -> Self {
+        Self {
+            id: id.into(),
+            version_ms,
+            sha256: String::new(),
+            deleted: true,
         }
     }
 }
@@ -240,7 +260,10 @@ fn restrict_permissions(path: &Path) {
 /// A crash or disk-full at any point leaves either the old content or the new
 /// one intact, never a torn intermediate (issue #85); the temp handle is fully
 /// dropped before the rename so Windows cannot hold it open.
-fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<()> {
+/// Crate-visible (phase 3): [`crate::user_sync`] applies imported cloud state
+/// to local files (`hosts.toml`, staging metadata) through the same atomic
+/// replacement — an interrupted import can never leave a torn local file.
+pub(crate) fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<()> {
     let dir = target
         .parent()
         .with_context(|| format!("sync file {} has no parent directory", target.display()))?;
@@ -700,6 +723,28 @@ impl SyncEngine {
         let merged = Manifest::merge(&local, remote);
         save_manifest(&self.staging, &merged)?;
         Ok(merged)
+    }
+
+    /// Record a deletion (phase 3 tombstones, issue #66): the local manifest's
+    /// entry for `entry_id` is *replaced* by a delete marker stamped strictly
+    /// newer than any existing version, under the same per-root transaction
+    /// lock as [`Self::push_entry`]. The remote blob is deliberately left in
+    /// place — newest-wins merge propagates the tombstone, and other devices
+    /// apply it by clearing their local copy ([`crate::user_sync`]).
+    pub async fn push_tombstone(&self, entry_id: &str) -> Result<()> {
+        validate_entry_id(entry_id)?;
+        let lock = transaction_lock(&self.staging);
+        let _transaction = lock.lock().await;
+        let local = load_manifest(&self.staging)?;
+        let version_ms = next_version_ms(&local, entry_id);
+        let mut entries: Vec<ManifestEntry> = local
+            .entries
+            .into_iter()
+            .filter(|e| e.id != entry_id)
+            .collect();
+        entries.push(ManifestEntry::deleted(entry_id, version_ms));
+        save_manifest(&self.staging, &Manifest { entries })?;
+        Ok(())
     }
 }
 

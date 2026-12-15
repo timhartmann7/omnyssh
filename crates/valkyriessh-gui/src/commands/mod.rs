@@ -13,6 +13,9 @@ pub mod ops;
 pub mod putty;
 pub mod sftp;
 pub mod snippets;
+/// Cloud sync (#66, phase 3): status/configure/preview/apply/push over the core
+/// `user_sync` orchestration. The session sync key is taken per call, never stored.
+pub mod sync;
 pub mod terminal;
 pub mod tray;
 pub mod tunnels;

@@ -10,12 +10,70 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- **Encrypted credential vault (#100/#149):** Host passwords never live in `hosts.toml` — saving hosts scrubs legacy plaintext from disk. Secrets are stored in an AES-256-GCM encrypted blob (`VSK1`: salt ‖ nonce ‖ ciphertext ‖ tag) keyed by a master password stretched with argon2id (m=19 MiB, t=3, p=1 — OWASP floor); every re-seal uses a fresh nonce and a wrong master is indistinguishable from corruption. Vault lifecycle is wired into both TUI and GUI; a future keyring backend can slot in behind the `SecretStore` trait.
+- **AI setup & troubleshooting assistant (#17, Phases 2a+2b):** Disabled-by-default foundation — persisted `[ai]` config section, privacy guard that scrubs secrets before anything enters a prompt, provider trait with an OpenAI-compatible client for a user-configured endpoint, and deterministic diagnostics needing no model. The GUI **Assistant** screen is wired to `ai_chat`/`ai_health`; every network call happens only inside an explicitly invoked request (no streaming, pollers, or bundled model), with a prompt-injection-hardened system prompt treating user content as untrusted data.
+- **Interactive keyboard-interactive challenges (#47):** Servers demanding `keyboard-interactive` auth are answered in-app with prompts in both GUI and TUI instead of failing the handshake.
+- **Wildcard `Host` blocks from `~/.ssh/config` (#98):** Pattern entries now apply with OpenSSH first-obtained-wins semantics.
+- **Windows OpenSSH Authentication Agent support (#145):** Keys held by `ssh-agent` (and Pageant) on Windows are used without asking; agent detection and the key-setup flow work on all three platforms.
+- **Live snippet output with a stop control (#153):** Snippet runs stream results back as they arrive and can be stopped mid fan-out.
+- **Snippet runner host search & select-all/deselect-all:** Pick targets from large fleets without scrolling.
+- **Per-host remote command & force TTY option (#163).**
+- **Confirm-before-close-tab dialog (#141):** Optional confirmation when closing a terminal tab, with a settings switch (`[confirmations]` config).
 - **PuTTY session import from Windows Registry files (#88):** Export your PuTTY sessions (Session → Saved Sessions → Export) and use the Dashboard's new **Import PuTTY** action: paste the `.reg` path, preview every session (name, host, port, user), then adopt them one by one or all at once as manual hosts in `hosts.toml`. A same-name host is replaced; "Default Settings" and host-less sessions are skipped.
 - **OpenSSH certificate authentication (#148):** Log in with a CA-signed identity — set `CertificateFile` per host (`~/.ssh/config`, `hosts.toml`, or the Add/Edit form's new "Certificate File" field), and a `<identity>-cert.pub` beside the identity file is discovered automatically; the certificate rides the SSH publickey handshake instead of the bare key, and edits never drop a stored certificate path.
 - **Dynamic port forwarding (`ssh -D` / `DynamicForward`):** A host's tunnel now serves a local SOCKS5 proxy per `DynamicForward` port on `127.0.0.1`; every CONNECT rides its own `direct-tcpip` channel through the SSH connection, and the server resolves the target. Multiple lines accumulate like `LocalForward`, the ports persist in `hosts.toml`, and the proxies bind before the first dial and stop with the connection.
 
 ### Fixed
+- **SFTP local-editor temp-file collisions & upload close confirmation:** Local editor temp files are allocated uniquely, and remote uploads require a confirmed close before reporting success.
+- **Collision-resistant config writes (#38):** Atomic config temp files plus serialized read-modify-write prevent clobbering concurrent saves.
+- **SFTP transfer-queue hardening (#35–#39):** Cancelled in-flight items are kept until completion, routing state is pruned with O(1) reverse lookups, enqueue failures surface as errors instead of false success, and `local_delete` is symlink-aware (removes the link, never traverses the target).
 - **PuTTY `.ppk` passphrase prompting (#88):** An encrypted PuTTY key now asks for its passphrase instead of failing — ssh-key wraps PPK encryption as its own error spelling rather than `KeyIsEncrypted`, and both are recognized, retried with the entered passphrase, and kept in memory only.
+
+---
+
+## 2.6.2 (2026-12-14)
+
+### Bug Fixes
+- **Dashboard card row:** removed the duplicate host-address title attribute; right-click segmented options align consistently and File Editing settings use switches.
+
+---
+
+## 2.6.1 (2026-12-14)
+
+### Added
+- **Terminal font settings (#121), host key indicator (#167), and dashboard filters (#147):** Configurable terminal typography, a per-host known-hosts status indicator, and online-only / hide-host filter toggles.
+- **TUI header restyle:** cyan-violet gradient header, online pill, emerald metric bars, GPU row, and violet tunnel badges.
+
+### Bug Fixes
+- Dashboard card options and badges moved below the host-name row; File Editing settings now subscribe reactively to `generalConfigStore` so changes render immediately.
+
+---
+
+## 2.6.0 (2026-12-14)
+
+### Added
+- **Docker/Podman container view (#9), systemd & journal view (#10), and previewable SFTP directory sync (#11):** Server-side management without an agent — container start/stop/restart with bounded logs, `systemctl` controls with a Failed-only filter and severity-filtered `journalctl`, and one-way directory comparison grouped into New/Changed/Unchanged/Target-only.
+- **Global SFTP transfer queue with bounded retry (#12):** Cross-pane transfers run through one queue with progress, cancel, automatic retry, and recursive-transfer semantics preserved.
+
+### Changed
+- **Dependency migration:** russh 0.65 and ratatui 0.30; audited Rust and frontend dependency updates (SvelteKit 3 / TypeScript alignment).
+- **CI:** weekly `cargo-audit` + npm audit checks, Playwright Chromium end-to-end suite.
+
+---
+
+## 2.5.0 (2026-12-13)
+
+### Added
+- **Split-pane terminal workspaces (#15):** 1×1, 1×2, 2×1 and 2×2 layouts without dropping sessions, drag-to-resize dividers, per-pane host pickers, and opt-in broadcast input.
+- **Terminal reconnect & `tmux` reattachment (#13)** with a per-host **Default tmux session** option so terminals attach automatically and survive app restarts.
+- **SSH host-key confirmation (#3):** unknown and changed host keys pause the connection and show algorithm + SHA-256 fingerprint (Trust & Save / Trust Once / Cancel).
+- **Production safeguards (#16):** Production/Read-only host roles block automated snippet execution and gate production-targeted runs with explicit confirmation, enforced in the Rust backend as well as the UI.
+- **Historical metric charts & alerts (#14):** `1h`/`24h`/`7d` charts with min/avg/max summaries, threshold bands, hysteresis, cooldown, recovery notifications, per-host mute, and local alert history — zero telemetry.
+
+### Security
+- SFTP local downloads hardened against symlink and parent-directory TOCTOU races (`O_NOFOLLOW`, component verification) (#4).
+- Restrictive GUI Content Security Policy (#6) and atomic owner-only (`0700`/`0600`) config writes with `O_NOFOLLOW` (#5).
+- Security vulnerability reporting policy, Dependabot, and monthly dependency checks.
 
 ---
 

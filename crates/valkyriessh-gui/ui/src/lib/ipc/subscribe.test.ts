@@ -23,6 +23,7 @@ vi.mock('#lib/bindings', () => {
       servicesFailed: channel('servicesFailed'),
       tunnelStatusChanged: channel('tunnelStatusChanged'),
       snippetResult: channel('snippetResult'),
+      snippetOutput: channel('snippetOutput'),
       terminalExited: channel('terminalExited'),
       sftpConnected: channel('sftpConnected'),
       sftpDirListed: channel('sftpDirListed'),
@@ -48,7 +49,7 @@ import { hosts } from '#lib/stores/hosts';
 import { statuses } from '#lib/stores/statuses';
 import { metrics } from '#lib/stores/metrics';
 import { services } from '#lib/stores/services';
-import { snippetRun, beginRun, clearRun } from '#lib/stores/snippets';
+import { attachRunId, snippetRun, beginRun, clearRun } from '#lib/stores/snippets';
 import { sessions } from '#lib/stores/sessions';
 import { sftp } from '#lib/stores/sftp';
 import { lastError } from '#lib/stores/notifications';
@@ -97,6 +98,26 @@ describe('startEventBridge', () => {
     expect(get(snippetRun)?.entries[0]).toEqual({ hostName: 'web-1', pending: false, ok: true, output: 'done' });
     expect(get(lastError)).toBe('nope');
     expect(get(passphrasePrompt)).toEqual({ hostName: 'web-1', keyPath: '/k/id_ed25519' });
+  });
+
+  it('streams snippet-output lines into the live run and closes it on the result (#153)', async () => {
+    await startEventBridge();
+    beginRun('deploy', ['web-1'], true);
+    attachRunId(7);
+    listeners.snippetOutput({
+      payload: { runId: 7, hostName: 'web-1', snippetName: 'deploy', line: 'built image' }
+    });
+    expect(get(snippetRun)?.entries[0]).toMatchObject({ pending: true, lines: ['built image'] });
+
+    listeners.snippetResult({
+      payload: { hostName: 'web-1', snippetName: 'deploy', ok: true, output: 'built image' }
+    });
+    expect(get(snippetRun)?.entries[0]).toEqual({
+      hostName: 'web-1',
+      pending: false,
+      ok: true,
+      output: 'built image'
+    });
   });
 
   it('queues password prompts in order', async () => {

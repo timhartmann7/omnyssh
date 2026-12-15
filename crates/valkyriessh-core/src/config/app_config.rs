@@ -11,6 +11,9 @@ pub struct AppConfig {
     pub keybindings: KeybindingsConfig,
     pub auto_key_setup: AutoKeySetupConfig,
     pub update: UpdateConfig,
+    /// Optional local AI assistant (#17, Phase-2a). Disabled by default; the default
+    /// endpoint is loopback-only. Nothing in this section starts automatically.
+    pub ai: AiConfig,
 }
 
 /// General / runtime settings.
@@ -186,6 +189,70 @@ impl Default for UpdateConfig {
     }
 }
 
+/// Optional lightweight AI assistant settings (#17, Phase-2a).
+///
+/// Persisted in the config file's `[ai]` section, mirroring `[update]`/`[general]`.
+/// Disabled by default and loopback-only by default: no request ever leaves the
+/// machine unless the user explicitly enables the assistant AND points it at a
+/// non-loopback endpoint (which [`crate::ai::privacy_warning`] then flags for the UI).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    /// Master switch. `false` means every provider call fails with a typed error;
+    /// nothing in this section is ever active without it.
+    pub enabled: bool,
+    /// OpenAI-compatible base URL (the client appends `/chat/completions`).
+    /// Default points at a local loopback server; remote endpoints require
+    /// `enabled = true` explicitly and carry a privacy warning in the UI layer.
+    pub endpoint_url: String,
+    /// Model name to request. Empty means "not configured" — chats fail with a
+    /// typed error rather than guessing a model.
+    pub model: String,
+    /// Per-request wall-clock bound (seconds). Cancellation is timeout-only.
+    pub timeout_secs: u64,
+    /// Upper bound on generated tokens per reply.
+    pub max_output_tokens: u32,
+}
+
+impl AiConfig {
+    /// Inclusive bounds [`Self::sanitized`] clamps into. Out-of-range values are
+    /// clamped (never rejected), so a hand-edited config can neither hang a request
+    /// nor ask for an unbounded one.
+    pub const MIN_TIMEOUT_SECS: u64 = 5;
+    pub const MAX_TIMEOUT_SECS: u64 = 300;
+    pub const MIN_OUTPUT_TOKENS: u32 = 64;
+    pub const MAX_OUTPUT_TOKENS: u32 = 8192;
+
+    /// A copy with `timeout_secs` and `max_output_tokens` clamped into the bounds
+    /// above. Providers and diagnostics always go through this, so the effective
+    /// request duration/token ceiling is bounded regardless of what is on disk.
+    pub fn sanitized(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            endpoint_url: self.endpoint_url.clone(),
+            model: self.model.clone(),
+            timeout_secs: self
+                .timeout_secs
+                .clamp(Self::MIN_TIMEOUT_SECS, Self::MAX_TIMEOUT_SECS),
+            max_output_tokens: self
+                .max_output_tokens
+                .clamp(Self::MIN_OUTPUT_TOKENS, Self::MAX_OUTPUT_TOKENS),
+        }
+    }
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint_url: String::from("http://127.0.0.1:8080/v1"),
+            model: String::new(),
+            timeout_secs: 30,
+            max_output_tokens: 2048,
+        }
+    }
+}
+
 impl Default for KeybindingsConfig {
     fn default() -> Self {
         Self {
@@ -249,13 +316,31 @@ fn persist_config<F: FnOnce(&mut AppConfig)>(mutator: F) -> anyhow::Result<()> {
         None => anyhow::bail!("Cannot determine config path for this platform"),
     };
 
+    persist_config_at(&config_path, mutator)
+}
+
+/// Runs the read-modify-write transaction on `config_path` under the config
+/// transaction lock (issue #38): first the in-process mutex, then a
+/// cross-process exclusive lock on the sibling `<config>.lock` file (unix
+/// `flock`; no-op on Windows, where unique temp names plus the atomic rename
+/// still prevent corruption but concurrent processes keep last-writer-wins).
+/// The whole disk-read → mutate → write cycle is serialized, so two
+/// transactions touching different sections cannot interleave a stale read
+/// with a write and drop each other's changes.
+pub(crate) fn persist_config_at<F: FnOnce(&mut AppConfig)>(
+    config_path: &std::path::Path,
+    mutator: F,
+) -> anyhow::Result<()> {
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create config directory: {}", parent.display()))?;
     }
 
+    let _tx_lock = super::config_transaction_lock();
+    let _file_lock = super::ConfigFileLock::acquire(config_path)?;
+
     let mut config = if config_path.exists() {
-        let content = std::fs::read_to_string(&config_path)
+        let content = std::fs::read_to_string(config_path)
             .with_context(|| format!("Failed to read config: {}", config_path.display()))?;
         toml::from_str::<AppConfig>(&content)
             .with_context(|| format!("Failed to parse config: {}", config_path.display()))?
@@ -266,7 +351,7 @@ fn persist_config<F: FnOnce(&mut AppConfig)>(mutator: F) -> anyhow::Result<()> {
     mutator(&mut config);
 
     let content = toml::to_string_pretty(&config).context("Failed to serialize config")?;
-    super::write_private_file(&config_path, content.as_bytes())
+    super::write_private_file(config_path, content.as_bytes())
 }
 
 /// Saves the theme selection to the config file's `[ui]` section.
@@ -294,6 +379,16 @@ pub fn save_general_config(general: &GeneralConfig) -> anyhow::Result<()> {
 pub fn save_update_config(update: &UpdateConfig) -> anyhow::Result<()> {
     let update = update.clone();
     persist_config(move |config| config.update = update)
+}
+
+/// Saves the AI assistant preferences to the config file's `[ai]` section.
+/// Mirrors [`save_update_config`]; the GUI commands land in a follow-up PR (#17).
+///
+/// # Errors
+/// Returns an error if the config file cannot be written or parsed.
+pub fn save_ai_config(ai: &AiConfig) -> anyhow::Result<()> {
+    let ai = ai.clone();
+    persist_config(move |config| config.ai = ai)
 }
 
 #[cfg(test)]
@@ -326,5 +421,119 @@ mod tests {
         let parsed: AppConfig = toml::from_str(&serialized).unwrap();
         assert!(!parsed.update.check_on_startup);
         assert_eq!(parsed.update.skip_version, "1.2.3");
+    }
+
+    /// The transaction reads fresh from disk inside the lock: a section nobody
+    /// touched survives, and the mutator's change lands (issue #38 baseline).
+    #[test]
+    fn persist_config_at_preserves_untouched_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"gruvbox\"\n").unwrap();
+
+        persist_config_at(&path, |c| c.update.check_on_startup = false).unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let cfg: AppConfig = toml::from_str(&content).unwrap();
+        assert_eq!(cfg.ui.theme, "gruvbox");
+        assert!(!cfg.update.check_on_startup);
+    }
+
+    /// Issue #38: two threads transact concurrently on *different* sections of
+    /// the same file. The in-process mutex plus the flock guard make this
+    /// deterministic — without serialization, a stale read could drop one
+    /// side's change (last-writer-wins over the whole file).
+    #[test]
+    fn concurrent_transactions_on_different_sections_both_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        for _ in 0..20 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+            let b1 = std::sync::Arc::clone(&barrier);
+            let p1 = path.clone();
+            let h1 = std::thread::spawn(move || {
+                b1.wait();
+                persist_config_at(&p1, |c| c.general.refresh_interval = 99)
+            });
+
+            let b2 = std::sync::Arc::clone(&barrier);
+            let p2 = path.clone();
+            let h2 = std::thread::spawn(move || {
+                b2.wait();
+                persist_config_at(&p2, |c| c.ui.theme = "nord".to_string())
+            });
+
+            h1.join()
+                .unwrap()
+                .expect("general-section transaction failed");
+            h2.join().unwrap().expect("ui-section transaction failed");
+        }
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let cfg: AppConfig = toml::from_str(&content)
+            .unwrap_or_else(|e| panic!("final config must parse as TOML: {e}\n{content}"));
+        assert_eq!(cfg.general.refresh_interval, 99);
+        assert_eq!(cfg.ui.theme, "nord");
+    }
+
+    #[test]
+    fn ai_config_defaults_to_disabled_loopback() {
+        let cfg = AiConfig::default();
+        assert!(
+            !cfg.enabled,
+            "the assistant must never be enabled by default (#17)"
+        );
+        assert_eq!(cfg.endpoint_url, "http://127.0.0.1:8080/v1");
+        assert!(cfg.model.is_empty());
+        assert_eq!(cfg.timeout_secs, 30);
+        assert_eq!(cfg.max_output_tokens, 2048);
+    }
+
+    /// A config file written before the `[ai]` section existed must still parse,
+    /// falling back to the disabled default (same obligation as `[update]`).
+    #[test]
+    fn config_without_ai_section_parses() {
+        let cfg: AppConfig = toml::from_str("[ui]\ntheme = \"nord\"\n").unwrap();
+        assert!(!cfg.ai.enabled);
+        assert_eq!(cfg.ai.endpoint_url, "http://127.0.0.1:8080/v1");
+    }
+
+    #[test]
+    fn ai_config_round_trips_through_toml() {
+        let mut cfg = AppConfig::default();
+        cfg.ai.enabled = true;
+        cfg.ai.endpoint_url = "http://127.0.0.1:9000/v1".to_string();
+        cfg.ai.model = "llama3".to_string();
+
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&serialized).unwrap();
+        assert!(parsed.ai.enabled);
+        assert_eq!(parsed.ai.endpoint_url, "http://127.0.0.1:9000/v1");
+        assert_eq!(parsed.ai.model, "llama3");
+    }
+
+    /// Out-of-range bounds are clamped, not rejected: a hand-edited config can
+    /// neither ask for an unbounded request nor a zero-second timeout (#17).
+    #[test]
+    fn ai_config_sanitized_clamps_out_of_range_bounds() {
+        let cfg = AiConfig {
+            timeout_secs: 0,
+            max_output_tokens: 0,
+            ..AiConfig::default()
+        };
+        let clamped = cfg.sanitized();
+        assert_eq!(clamped.timeout_secs, AiConfig::MIN_TIMEOUT_SECS);
+        assert_eq!(clamped.max_output_tokens, AiConfig::MIN_OUTPUT_TOKENS);
+
+        let huge = AiConfig {
+            timeout_secs: u64::MAX,
+            max_output_tokens: u32::MAX,
+            ..AiConfig::default()
+        };
+        let clamped = huge.sanitized();
+        assert_eq!(clamped.timeout_secs, AiConfig::MAX_TIMEOUT_SECS);
+        assert_eq!(clamped.max_output_tokens, AiConfig::MAX_OUTPUT_TOKENS);
     }
 }

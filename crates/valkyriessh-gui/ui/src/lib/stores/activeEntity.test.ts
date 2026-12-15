@@ -30,4 +30,13 @@ describe('activeEntity — exactly one active', () => {
     activeEntity.selectDashboard();
     expect(get(activeEntity)).toEqual({ kind: 'dashboard' });
   });
+
+  it('the assistant selector (#17) is mutually exclusive with the others and sessions', () => {
+    activeEntity.selectAssistant();
+    expect(get(activeEntity)).toEqual({ kind: 'assistant' });
+    activeEntity.activateSession(3);
+    expect(get(activeEntity)).toEqual({ kind: 'session', id: 3 });
+    activeEntity.selectSettings();
+    expect(get(activeEntity)).toEqual({ kind: 'settings' });
+  });
 });

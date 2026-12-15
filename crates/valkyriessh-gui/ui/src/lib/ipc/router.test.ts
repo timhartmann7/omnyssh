@@ -6,7 +6,7 @@ import { statuses } from '#lib/stores/statuses';
 import { metrics } from '#lib/stores/metrics';
 import { services } from '#lib/stores/services';
 import { tunnels } from '#lib/stores/tunnels';
-import { snippetRun, beginRun, clearRun } from '#lib/stores/snippets';
+import { attachRunId, snippetRun, beginRun, clearRun } from '#lib/stores/snippets';
 import { sessions } from '#lib/stores/sessions';
 import { lastError } from '#lib/stores/notifications';
 import { keySetup, dismissKeySetup, beginKeySetup } from '#lib/stores/keySetup';
@@ -24,6 +24,7 @@ import {
   applyServicesDetected,
   applyServicesFailed,
   applySnippetResult,
+  applySnippetOutput,
   applyTerminalExited,
   applyTunnelStatusChanged,
   terminalDidExit
@@ -162,6 +163,17 @@ describe('ipc event router', () => {
     const run = get(snippetRun);
     expect(run?.entries[0].pending).toBe(true); // web-1 untouched
     expect(run?.entries[1]).toEqual({ hostName: 'web-2', pending: false, ok: true, output: 'done' });
+    clearRun();
+  });
+
+  it('routes a snippet-output line into the matching streaming run (#153)', () => {
+    beginRun('deploy', ['web-1'], true);
+    attachRunId(7);
+    applySnippetOutput({ runId: 7, hostName: 'web-1', snippetName: 'deploy', line: 'hello' });
+    // A different run's line never lands on this panel.
+    applySnippetOutput({ runId: 8, hostName: 'web-1', snippetName: 'deploy', line: 'nope' });
+
+    expect(get(snippetRun)?.entries[0]).toMatchObject({ pending: true, lines: ['hello'] });
     clearRun();
   });
 

@@ -16,6 +16,7 @@ mod menu;
 mod state;
 mod tray;
 
+use commands::ai::{ai_chat, ai_health};
 use commands::auth::{answer_host_key, answer_kbd_challenge, answer_password, unlock_identity};
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
 use commands::hosts::{delete_host, list_hosts, refresh_metrics, reload_hosts, save_host};
@@ -33,7 +34,9 @@ use commands::sftp::{
     sftp_read_file, sftp_remove_temp_file, sftp_rename, sftp_upload, sftp_upload_dir,
     sftp_write_file,
 };
-use commands::snippets::{delete_snippet, execute_snippet, list_snippets, save_snippet};
+use commands::snippets::{
+    delete_snippet, execute_snippet, list_snippets, save_snippet, stop_snippet_run,
+};
 use commands::terminal::{
     terminal_close, terminal_copy, terminal_open, terminal_paste, terminal_resize, terminal_write,
 };
@@ -116,6 +119,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             save_snippet,
             delete_snippet,
             execute_snippet,
+            stop_snippet_run,
             terminal_open,
             terminal_write,
             terminal_resize,
@@ -182,6 +186,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vault_create,
             vault_lock,
             vault_decline,
+            // AI assistant foundation (#17, Phase-2a). Unwired this wave: the Svelte
+            // screen comes in a follow-up PR; these commands exist ahead of any caller.
+            ai_health,
+            ai_chat,
         ])
         .events(collect_events![
             events::HostsLoaded,
@@ -191,6 +199,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::ServicesFailed,
             events::TunnelStatusChanged,
             events::SnippetResult,
+            events::SnippetOutput,
             events::TerminalExited,
             events::SftpConnected,
             events::SftpDirListed,

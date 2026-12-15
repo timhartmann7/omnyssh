@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use valkyriessh_core::ai::{AiError, Capabilities};
 use valkyriessh_core::config::app_config::{GeneralConfig, UpdateConfig};
 use valkyriessh_core::config::snippets::{Snippet, SnippetScope};
 use valkyriessh_core::event::{
@@ -776,6 +777,91 @@ impl From<&QueueItem> for TransferQueueItemDto {
             max_attempts: i.max_attempts,
             last_error: i.last_error.clone(),
         }
+    }
+}
+
+/// What the configured AI provider can do right now (#17, Phase-2a). Mirrors the core
+/// `Capabilities`; null in `ai_health` while the assistant is disabled or unconfigured.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCapabilitiesDto {
+    pub chat: bool,
+    pub timeout_secs: u64,
+    pub max_output_tokens: u32,
+}
+
+impl From<Capabilities> for AiCapabilitiesDto {
+    fn from(caps: Capabilities) -> Self {
+        Self {
+            chat: caps.chat,
+            timeout_secs: caps.timeout_secs,
+            max_output_tokens: caps.max_output_tokens,
+        }
+    }
+}
+
+/// Snapshot returned by `ai_health` (#17, Phase-2a): whether the assistant is enabled,
+/// whether its endpoint is loopback-only, the privacy warning for a non-loopback
+/// endpoint, and (only when enabled *and* configured) the provider capabilities.
+/// Deterministic — no network call happens here.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHealthDto {
+    pub enabled: bool,
+    pub endpoint_loopback: bool,
+    pub privacy_warning: Option<String>,
+    pub capabilities: Option<AiCapabilitiesDto>,
+}
+
+/// One assistant reply from `ai_chat` (#17, Phase-2a).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatDto {
+    pub reply: String,
+    pub model: String,
+}
+
+/// Machine-readable reason `ai_chat` refused (#17). The future settings screen switches
+/// on `kind`; `message` is the human-facing text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AiErrorKindDto {
+    /// The assistant is disabled — the default state; chat never silently succeeds.
+    Disabled,
+    /// Enabled but no model configured; the app refuses to guess one.
+    NotConfigured,
+    /// The input was rejected before any request (e.g. an empty message).
+    InvalidInput,
+    /// The provider or endpoint failed (transport, HTTP status, timeout).
+    Provider,
+}
+
+/// Typed error crossing the `ai_chat` IPC boundary. Unlike the generic `CommandError`,
+/// the `kind` lets the UI distinguish "assistant is off" from "endpoint failed" without
+/// string-matching the message.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct AiCommandError {
+    pub kind: AiErrorKindDto,
+    pub message: String,
+}
+
+impl AiCommandError {
+    pub fn new(kind: AiErrorKindDto, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<AiError> for AiCommandError {
+    fn from(error: AiError) -> Self {
+        let kind = match error {
+            AiError::Disabled => AiErrorKindDto::Disabled,
+            AiError::NotConfigured => AiErrorKindDto::NotConfigured,
+            AiError::Transport(_) | AiError::Timeout(_) => AiErrorKindDto::Provider,
+        };
+        Self::new(kind, error.to_string())
     }
 }
 #[cfg(test)]

@@ -27,13 +27,22 @@
     if (host) spawnSession(kind, host.name);
   }
 
-  type Selector = { kind: 'dashboard' | 'snippets'; label: string; icon: IconName };
+  type Selector = { kind: 'dashboard' | 'snippets' | 'assistant'; label: string; icon: IconName };
   type Spawner = { kind: SessionKind; label: string; icon: IconName };
 
   const selectors: Selector[] = [
     { kind: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-    { kind: 'snippets', label: 'Snippets', icon: 'snippets' }
+    { kind: 'snippets', label: 'Snippets', icon: 'snippets' },
+    // AI assistant (#17, Phase-2b): a selector entry like the others. The screen
+    // itself is clearly disabled while `[ai]` is disabled/unconfigured — the
+    // entry stays visible so the state is discoverable, not hidden away.
+    { kind: 'assistant', label: 'Assistant', icon: 'shield' }
   ];
+  const selectorActions: Record<Selector['kind'], () => void> = {
+    dashboard: () => activeEntity.selectDashboard(),
+    snippets: () => activeEntity.selectSnippets(),
+    assistant: () => activeEntity.selectAssistant()
+  };
   const spawners: Spawner[] = [
     { kind: 'sftp', label: 'SFTP', icon: 'sftp' },
     { kind: 'terminal', label: 'Terminal', icon: 'terminal' }
@@ -80,8 +89,7 @@
               : ''}"
             title={sel.label}
             aria-current={$activeEntity.kind === sel.kind ? 'page' : undefined}
-            onclick={() =>
-              sel.kind === 'dashboard' ? activeEntity.selectDashboard() : activeEntity.selectSnippets()}
+            onclick={() => selectorActions[sel.kind]()}
           >
             <Icon name={sel.icon} />
             {#if !$sidebarCollapsed}<span class="truncate">{sel.label}</span>{/if}

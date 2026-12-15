@@ -20,6 +20,87 @@ use serde::{Deserialize, Serialize};
 use crate::ssh::client::{Host, HostSource};
 use crate::utils::platform;
 
+/// In-process mutex serializing read-modify-write config transactions
+/// (issue #38). Held for the whole disk-read → mutate → write cycle so two
+/// transactions in one process cannot interleave a stale read with a write.
+static CONFIG_TX_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+/// Acquires the in-process config transaction lock.
+///
+/// A poisoned lock (a mutator panicked earlier) is recovered via `into_inner`
+/// so one bad transaction cannot wedge every later save.
+pub(crate) fn config_transaction_lock() -> std::sync::MutexGuard<'static, ()> {
+    CONFIG_TX_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Cross-process exclusive lock on a sibling `<config>.lock` file, held for the
+/// duration of a read-modify-write transaction (issue #38).
+///
+/// Unix: `flock(2)` with `LOCK_EX`; `libc` is already a dependency, so no new
+/// crates are pulled in. Windows has no `flock(2)` — the guard is a no-op
+/// there and concurrent *processes* fall back to unique temp names plus the
+/// atomic rename (which prevents corruption but not last-writer-wins races on
+/// the read-modify-write itself); the issue scopes this "where supported".
+#[cfg(unix)]
+pub(crate) struct ConfigFileLock {
+    file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl ConfigFileLock {
+    pub(crate) fn acquire(config_path: &std::path::Path) -> anyhow::Result<Self> {
+        use std::os::unix::io::AsRawFd;
+
+        if let Some(parent) = config_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
+        }
+
+        let lock_path = config_path.with_extension("lock");
+        // The lock file carries no payload — its existence is the coordination
+        // point — so truncation semantics are irrelevant here.
+        #[allow(clippy::suspicious_open_options)]
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&lock_path)
+            .with_context(|| format!("Failed to create config lock {}", lock_path.display()))?;
+
+        // SAFETY: `file` owns the fd for as long as the borrow lives.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("Failed to lock config file {}", lock_path.display()));
+        }
+        Ok(Self { file })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ConfigFileLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // Best-effort explicit unlock; dropping the fd releases it regardless.
+        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// No-op stand-in on Windows: uniqueness of temp names plus the atomic rename
+/// keep concurrent writers from corrupting each other's output, but there is
+/// no `flock(2)` equivalent used here (see [`ConfigFileLock`] docs above).
+#[cfg(not(unix))]
+pub(crate) struct ConfigFileLock;
+
+#[cfg(not(unix))]
+impl ConfigFileLock {
+    pub(crate) fn acquire(_config_path: &std::path::Path) -> anyhow::Result<Self> {
+        Ok(Self)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // hosts.toml I/O
 // ---------------------------------------------------------------------------
@@ -134,6 +215,12 @@ pub fn migrate_hosts_to_vault(
 /// moment the temporary file is created, avoiding any window where sensitive
 /// config files (`hosts.toml`, `config.toml`, `snippets.toml`) are readable by
 /// other local users.
+///
+/// Issue #38: every writer gets its own uniquely-named temp file (pid + epoch
+/// nanos + sequence counter, the same scheme as the GUI's external-edit temp)
+/// opened with `create_new`, so concurrent writers to the same path can no
+/// longer share and truncate one temp; a name collision retries once with a
+/// fresh name instead. The write → fsync → atomic rename contract is unchanged.
 pub(crate) fn write_private_file(path: &std::path::Path, content: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
 
@@ -154,44 +241,63 @@ pub(crate) fn write_private_file(path: &std::path::Path, content: &[u8]) -> anyh
         }
     }
 
-    let tmp_path = path.with_extension(format!("toml.tmp.{}", std::process::id()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
+    static TMP_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-    let mut file = opts
-        .open(&tmp_path)
-        .with_context(|| format!("Failed to create {}", tmp_path.display()))?;
+    // Two attempts: the second only runs if `create_new` collided (nanos +
+    // counter make that vanishingly rare, but the retry keeps it harmless).
+    for attempt in 0..=1u32 {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path =
+            path.with_extension(format!("toml.tmp.{}.{}-{}", stamp, std::process::id(), seq));
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-    }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
 
-    if let Err(e) = file.write_all(content).and_then(|()| file.sync_all()) {
+        let mut file = match opts.open(&tmp_path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to create {}", tmp_path.display()));
+            }
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+
+        if let Err(e) = file.write_all(content).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e).with_context(|| format!("Failed to write {}", tmp_path.display()));
+        }
         drop(file);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e).with_context(|| format!("Failed to write {}", tmp_path.display()));
-    }
-    drop(file);
 
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e).with_context(|| {
-            format!(
-                "Failed to rename {} to {}",
-                tmp_path.display(),
-                path.display()
-            )
-        });
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e).with_context(|| {
+                format!(
+                    "Failed to rename {} to {}",
+                    tmp_path.display(),
+                    path.display()
+                )
+            });
+        }
+
+        return Ok(());
     }
 
-    Ok(())
+    unreachable!("the create_new retry loop always returns")
 }
 
 /// Loads all hosts: manually-added (`hosts.toml`) merged with hosts
@@ -447,5 +553,88 @@ mod tests {
 [[hosts]]\nname = \"a\"\nhostname = \"h\"\nuser = \"u\"\nport = 22\npassword = \"secret\"\n";
         let parsed: HostsFile = toml::from_str(legacy).unwrap();
         assert_eq!(parsed.hosts[0].password.as_deref(), Some("secret"));
+    }
+
+    // --- concurrent private writes (issue #38) -----------------------------
+
+    /// Two threads racing `write_private_file` at the same path must each get
+    /// their own temp (unique name + `create_new`); the published file is one
+    /// writer's content intact — never an interleaving of both — and no temp
+    /// leaks into the directory. Under the old shared `{file}.toml.tmp.{pid}`
+    /// temp with create+truncate this could publish mixed/truncated bytes.
+    #[test]
+    fn concurrent_writers_publish_one_intact_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        // Payloads sized so a write spans beyond any single buffer flush.
+        let payload_a: String =
+            "[ui]\ntheme = \"a\"\nnote = \"".to_string() + &"x".repeat(4096) + "\"\n";
+        let payload_b: String = "[update]\ncheck_on_startup = false\nnote = \"".to_string()
+            + &"y".repeat(4096)
+            + "\"\n";
+
+        for _ in 0..25 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+            let b1 = std::sync::Arc::clone(&barrier);
+            let p1 = path.clone();
+            let a1 = payload_a.clone();
+            let h1 = std::thread::spawn(move || {
+                b1.wait();
+                write_private_file(&p1, a1.as_bytes())
+            });
+
+            let b2 = std::sync::Arc::clone(&barrier);
+            let p2 = path.clone();
+            let a2 = payload_b.clone();
+            let h2 = std::thread::spawn(move || {
+                b2.wait();
+                write_private_file(&p2, a2.as_bytes())
+            });
+
+            h1.join().unwrap().expect("writer A failed");
+            h2.join().unwrap().expect("writer B failed");
+
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                content == payload_a || content == payload_b,
+                "published file must be one writer's intact payload, got {} bytes",
+                content.len()
+            );
+            toml::from_str::<toml::Value>(&content)
+                .unwrap_or_else(|e| panic!("final file must parse as TOML: {e}"));
+
+            // Exactly the published file remains — no leaked temps.
+            let entries: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            assert_eq!(entries, vec![path.clone()]);
+        }
+    }
+
+    /// A failed write removes its temp file. The rename target is made an
+    /// existing directory so `rename` fails deterministically after the temp
+    /// was fully written — exercising the post-write cleanup path (gated to
+    /// unix where that contract is well defined; Windows CI skips it).
+    #[cfg(unix)]
+    #[test]
+    fn failed_write_cleans_up_its_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("config.toml");
+        std::fs::create_dir(&blocker).unwrap();
+
+        write_private_file(&blocker, b"payload").expect_err("rename onto a directory must fail");
+
+        let entries: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![blocker],
+            "the failed write must leave no temp behind"
+        );
     }
 }

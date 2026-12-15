@@ -101,10 +101,30 @@ async deleteSnippet(name: string) : Promise<Result<null, CommandError>> {
  * provided values into declared placeholders, then fires one task per host that
  * runs the command over a fresh SSH session and emits a `snippet-result` (§4.3).
  * Fire-and-forget: results arrive as events, mirroring the core's own model.
+ * 
+ * With `stream`, each host's run goes through [`SshSession::exec_stream`] instead:
+ * every completed stdout line is emitted as a `snippet-output` tagged with the
+ * returned `run_id`, and [`stop_snippet_run`] can halt the run while it lives.
+ * Returns the run id either way — the frontend anchors its results panel on it.
  */
-async executeSnippet(snippetName: string, hostNames: string[], params: Partial<{ [key in string]: string }>, confirmProduction: boolean | null) : Promise<Result<null, CommandError>> {
+async executeSnippet(snippetName: string, hostNames: string[], params: Partial<{ [key in string]: string }>, confirmProduction: boolean | null, stream: boolean | null) : Promise<Result<number, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("execute_snippet", { snippetName, hostNames, params, confirmProduction }) };
+    return { status: "ok", data: await TAURI_INVOKE("execute_snippet", { snippetName, hostNames, params, confirmProduction, stream }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Stop a streaming snippet run by id (issue #153): sets the run's cancel flag; each
+ * host task notices within ~250 ms, closes its channel, and reports "stopped by
+ * user" through `snippet-result`. Stopping a run that already finished is an error —
+ * there is nothing left to cancel. The one-shot (non-streaming) path has no live
+ * handle and cannot be stopped.
+ */
+async stopSnippetRun(runId: number) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_snippet_run", { runId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -839,6 +859,31 @@ async vaultLock() : Promise<VaultStatus> {
  */
 async vaultDecline() : Promise<void> {
     await TAURI_INVOKE("vault_decline");
+},
+/**
+ * Health snapshot for the (future) assistant screen (#17). Deterministic — this never
+ * touches the network, so it is safe to call at any time.
+ */
+async aiHealth() : Promise<Result<AiHealthDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_health") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * One chat turn (#17). Never silently succeeds while disabled or unconfigured — a
+ * typed `AiCommandError` carries the reason instead. Empty input is rejected before
+ * the config is even read.
+ */
+async aiChat(message: string) : Promise<Result<AiChatDto, AiCommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_chat", { message }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -868,6 +913,7 @@ sftpConnected: SftpConnected,
 sftpDirListed: SftpDirListed,
 sftpDisconnected: SftpDisconnected,
 sftpOpDone: SftpOpDone,
+snippetOutput: SnippetOutput,
 snippetResult: SnippetResult,
 terminalExited: TerminalExited,
 transferProgress: TransferProgress,
@@ -896,6 +942,7 @@ sftpConnected: "sftp-connected",
 sftpDirListed: "sftp-dir-listed",
 sftpDisconnected: "sftp-disconnected",
 sftpOpDone: "sftp-op-done",
+snippetOutput: "snippet-output",
 snippetResult: "snippet-result",
 terminalExited: "terminal-exited",
 transferProgress: "transfer-progress",
@@ -909,6 +956,49 @@ updateAvailable: "update-available"
 
 /** user-defined types **/
 
+/**
+ * What the configured AI provider can do right now (#17, Phase-2a). Mirrors the core
+ * `Capabilities`; null in `ai_health` while the assistant is disabled or unconfigured.
+ */
+export type AiCapabilitiesDto = { chat: boolean; timeoutSecs: number; maxOutputTokens: number }
+/**
+ * One assistant reply from `ai_chat` (#17, Phase-2a).
+ */
+export type AiChatDto = { reply: string; model: string }
+/**
+ * Typed error crossing the `ai_chat` IPC boundary. Unlike the generic `CommandError`,
+ * the `kind` lets the UI distinguish "assistant is off" from "endpoint failed" without
+ * string-matching the message.
+ */
+export type AiCommandError = { kind: AiErrorKindDto; message: string }
+/**
+ * Machine-readable reason `ai_chat` refused (#17). The future settings screen switches
+ * on `kind`; `message` is the human-facing text.
+ */
+export type AiErrorKindDto = 
+/**
+ * The assistant is disabled — the default state; chat never silently succeeds.
+ */
+"disabled" | 
+/**
+ * Enabled but no model configured; the app refuses to guess one.
+ */
+"notConfigured" | 
+/**
+ * The input was rejected before any request (e.g. an empty message).
+ */
+"invalidInput" | 
+/**
+ * The provider or endpoint failed (transport, HTTP status, timeout).
+ */
+"provider"
+/**
+ * Snapshot returned by `ai_health` (#17, Phase-2a): whether the assistant is enabled,
+ * whether its endpoint is loopback-only, the privacy warning for a non-loopback
+ * endpoint, and (only when enabled *and* configured) the provider capabilities.
+ * Deterministic — no network call happens here.
+ */
+export type AiHealthDto = { enabled: boolean; endpointLoopback: boolean; privacyWarning: string | null; capabilities: AiCapabilitiesDto | null }
 export type CommandError = { message: string }
 /**
  * Live connection state for a host (tech-gui.md §4.1). Internally tagged so the
@@ -1126,6 +1216,14 @@ export type SftpOpDone = { sessionId: number; ok: boolean; error?: string | null
  * the sparse `snippets.toml` the TUI writes.
  */
 export type SnippetDto = { name: string; command: string; scope: SnippetScopeDto; host?: string | null; tags?: string[] | null; params?: string[] | null }
+/**
+ * One completed stdout line from a **streaming** snippet run (issue #153, tech-gui.md
+ * §4.3). Emitted while `execute_snippet` runs in stream mode; `run_id` ties every
+ * line to one execution so concurrent runs never interleave on screen. The final
+ * `snippet-result` still closes the run — streamed lines are a live view of the same
+ * output the result carries.
+ */
+export type SnippetOutput = { runId: number; hostName: string; snippetName: string; line: string }
 /**
  * Result of running a snippet on one host (tech-gui.md §4.3). Emitted directly by
  * `execute_snippet` per host (one-shot `SshSession::run_command`), not via the

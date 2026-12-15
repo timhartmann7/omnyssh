@@ -6,7 +6,7 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & previewable directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **OSC 52 clipboard support**, and Windows polish.
+> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & previewable directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **an encrypted credential vault**, **local & dynamic (SOCKS5) port forwarding**, an **opt-in AI troubleshooting assistant with secret redaction**, **OSC 52 clipboard support**, and Windows polish.
 
 <img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
@@ -44,7 +44,7 @@ The script detects your OS and architecture and installs the latest desktop buil
 | Linux x86_64 | `ValkyrieSSH-x86_64.AppImage` / `.deb` / `.rpm` |
 | Windows x86_64 | `ValkyrieSSH-x86_64-setup.exe` |
 
-No account, no login screen, no telemetry. The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\.ssh\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` tunnels included.
+No account, no login screen, no telemetry. The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\\.ssh\\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` / `DynamicForward` tunnels included.
 
 ### Updating
 - **Desktop GUI:** Open **Settings → Check for updates** (or click the update banner when it appears) to download the latest installer directly from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest). On Windows, run the new `ValkyrieSSH-x86_64-setup.exe` over your existing install — your hosts, settings, thresholds, and saved tabs are preserved.
@@ -74,12 +74,19 @@ Full GPU-accelerated (WebGL with automatic DOM fallback) PTY sessions with:
 Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress in the **global transfer queue** with automatic bounded retry, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Use **Sync** for a **previewable one-way directory comparison** (`Local → Remote` or `Remote → Local`) grouped into `New`, `Changed`, `Unchanged`, and `Target only` — target-only files are never deleted by default, and overwriting changed files requires explicit confirmation. Downloads are hardened against symlink and parent-directory TOCTOU races (`openat`/`mkdirat` + `O_NOFOLLOW` on Unix, symlink component & post-open metadata verification on Windows). Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
 
 ### Snippets & production safeguards
-Save the commands you paste every week. Pick a snippet, tick the hosts to send it to, and run it across all of them at once with parameter substitution (`sudo systemctl restart {{service}}`). Mark sensitive servers as **Production** or **Read-only** — read-only hosts block automated snippet execution, and any run targeting production hosts requires explicit confirmation listing the exact production targets (enforced in the Rust backend as well as the UI).
+Save the commands you paste every week. Pick a snippet, tick the hosts to send it to, and run it across all of them at once with parameter substitution (`sudo systemctl restart {{service}}`). Output streams back **live** with a stop control, so a long fan-out never leaves you guessing. Mark sensitive servers as **Production** or **Read-only** — read-only hosts block automated snippet execution, and any run targeting production hosts requires explicit confirmation listing the exact production targets (enforced in the Rust backend as well as the UI).
+
+### Local & dynamic port forwarding (`ssh -L` and `ssh -D`)
+Declare `LocalForward` and `DynamicForward` in `~/.ssh/config`, `hosts.toml`, or the host editor and the tunnels come up with the connection. Each `DynamicForward` port serves a local **SOCKS5 proxy** on `127.0.0.1` — point any app at it, `ssh -D` style — with every CONNECT riding its own `direct-tcpip` channel through the SSH connection and the server resolving the target. Multiple lines accumulate like in OpenSSH, ports persist in `hosts.toml`, proxies bind before the first dial and stop when the connection closes.
 
 ### Security
 - **Explicit SSH host-key verification:** Unknown host keys are never accepted silently. Before authentication proceeds, both GUI and TUI pause and display the host, key algorithm, and SHA-256 fingerprint so you can **Trust & Save**, **Trust Once** (session-only), or **Cancel**. Changed host keys remain a strict hard failure.
+- **Encrypted credential vault:** Host passwords never live in `hosts.toml` — saving hosts scrubs any legacy plaintext from disk. Secrets sit in an AES-256-GCM encrypted blob keyed by your master password (argon2id KDF at OWASP-recommended parameters, fresh nonce per save), stored locally only. A wrong master is indistinguishable from corruption; no keyring, no cloud, no telemetry.
 - **Private config files:** Local host/snippet/app config files are written atomically with owner-only permissions (`0700` dir / `0600` file, `O_NOFOLLOW`) from creation time.
 - **Hardened desktop webview:** Ships with a restrictive Content Security Policy (CSP) and zero remote telemetry.
+
+### Optional AI troubleshooting assistant
+Disabled by default — nothing is downloaded, started, or sent anywhere until you turn it on. Point it at any **OpenAI-compatible endpoint** you run yourself, and it helps with SSH configuration problems, key setup, and connection errors. A privacy guard scrubs secrets from your text **before** anything can enter a prompt, user-provided content is treated as untrusted data (prompt-injection posture), and every network call happens only inside an explicitly invoked request to the endpoint you configured — no bundled model, no background pollers.
 
 ### Search everything
 Hit ⌘K and start typing. Every host you have, plus every session already open. Enter drops you into a terminal on the host you picked, or back into the session you left.
@@ -105,7 +112,9 @@ Before touching `sshd_config` it saves a backup on the server. If any step fails
 
 The code lives in [`crates/valkyriessh-core/src/ssh/key_setup.rs`](crates/valkyriessh-core/src/ssh/key_setup.rs). Read it before you point this at production. That is the whole point of shipping it open source.
 
-Keys with a passphrase work too. When a key is encrypted, ValkyrieSSH asks for its passphrase once and keeps it in memory until you quit; it is never written to disk. On macOS and Linux a key already loaded in `ssh-agent` is used without asking. The host **Password** field is the server login password, not a key passphrase.
+Keys with a passphrase work too. When a key is encrypted, ValkyrieSSH asks for its passphrase once and keeps it in memory until you quit; it is never written to disk. On macOS and Linux a key already loaded in `ssh-agent` is used without asking; on Windows the OpenSSH Authentication Agent and Pageant are supported too. The host **Password** field is the server login password, not a key passphrase — store it in the encrypted vault (above), which never writes plaintext to disk.
+
+Certificate-based identities work as well: set `CertificateFile` per host (in `~/.ssh/config`, `hosts.toml`, or the Add/Edit form's **Certificate File** field) and an OpenSSH user certificate — including `<identity>-cert.pub` discovered automatically beside the identity — rides the publickey handshake instead of the bare key. Servers that demand keyboard-interactive challenges are answered in-app as well, with prompts in both GUI and TUI.
 
 ### Windows `.ssh/config` & passwordless setup
 

@@ -50,6 +50,16 @@
   // One row per name, the first: the backend runs a name on its first host, so a
   // second row would only toggle along with it.
   const choices = $derived(firstOfEachName($hosts));
+  // Search bar (issue 137): case-insensitive substring match on the host name. Filtering
+  // only narrows what is *shown*; selection (and every safeguard) keeps working on
+  // hosts hidden by the filter, so a filtered view can never silently drop or add
+  // a target from the run.
+  let query = $state('');
+  const visibleChoices = $derived(
+    query.trim()
+      ? choices.filter((h) => h.name.toLowerCase().includes(query.trim().toLowerCase()))
+      : choices
+  );
   const selectedHosts = $derived(choices.filter((h) => selected.has(h.name)));
   const selectedProduction = $derived(
     selectedHosts.filter((h) => h.environment === 'production').map((h) => h.name)
@@ -76,6 +86,24 @@
     if (next.has(name)) next.delete(name);
     else next.add(name);
     selected = next;
+  }
+
+  /** Select every *visible* host (issue 137). Read-only hosts are deliberately skipped —
+   *  they block the run, so offering them in a one-click "quick select" would only
+   *  hand the user a dialog that cannot be executed. Production hosts ARE included:
+   *  their safeguard is the explicit confirm checkbox, which stays authoritative. */
+  function selectAllVisible(): void {
+    const next = new Set(selected);
+    for (const h of visibleChoices) {
+      if (!h.readOnly) next.add(h.name);
+    }
+    selected = next;
+  }
+
+  /** Deselect every host (issue 137), not just the visible ones — "clear selection" is the
+   *  unambiguous escape hatch back to an empty selection. */
+  function deselectAll(): void {
+    selected = new Set();
   }
 
   const canRun = $derived(
@@ -124,11 +152,26 @@
       <h3 class="text-[11px] font-medium uppercase tracking-[0.18em] text-faint">
         Run on {selected.size} of {choices.length}
       </h3>
+      {#if choices.length > 3}
+        <!-- Search + quick select/deselect (issue 137). Quick-select covers the visible
+             (filtered) hosts minus read-only ones; Deselect clears everything. -->
+        <div class="flex items-center gap-2">
+          <input
+            type="search"
+            bind:value={query}
+            aria-label="Filter hosts"
+            placeholder="Filter hosts…"
+            class="{field} flex-1"
+          />
+          <Button variant="ghost" onclick={selectAllVisible}>Select all</Button>
+          <Button variant="ghost" onclick={deselectAll}>Deselect all</Button>
+        </div>
+      {/if}
       {#if $hosts.length === 0}
         <p class="text-sm text-muted">No hosts configured.</p>
       {:else}
         <ul class="space-y-1">
-          {#each choices as host (host.name)}
+          {#each visibleChoices as host (host.name)}
             {@const checked = selected.has(host.name)}
             <li>
               <button
@@ -179,6 +222,9 @@
             </li>
           {/each}
         </ul>
+        {#if visibleChoices.length === 0}
+          <p class="text-sm text-muted">No hosts match “{query.trim()}”.</p>
+        {/if}
       {/if}
     </div>
 

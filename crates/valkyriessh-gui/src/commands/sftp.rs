@@ -489,13 +489,42 @@ pub fn local_prepare_external_edit(app: tauri::AppHandle, path: String) -> Resul
 
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
-    let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    // Keep the original extension for editors that select a mode from it, but
+    // never reuse a basename: two source paths can have the same name and edits
+    // can be opened concurrently. create_new makes the allocation collision-safe.
+    use std::fs::OpenOptions;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    let temp = cache_dir.join(name);
+    let stem = src.file_stem().and_then(|n| n.to_str()).unwrap_or("file");
+    let extension = src.extension().and_then(|n| n.to_str());
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
 
-    std::fs::copy(&src, &temp).map_err(|e| e.to_string())?;
+    for attempt in 0..100u32 {
+        let unique_name = match extension {
+            Some(ext) if !ext.is_empty() => {
+                format!("{stem}-{}-{nonce}-{attempt}.{ext}", std::process::id())
+            }
+            _ => format!("{stem}-{}-{nonce}-{attempt}", std::process::id()),
+        };
+        let temp = cache_dir.join(unique_name);
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => {
+                drop(file);
+                if let Err(error) = std::fs::copy(&src, &temp) {
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(error.to_string());
+                }
+                return Ok(temp.to_string_lossy().to_string());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
 
-    Ok(temp.to_string_lossy().to_string())
+    Err("Could not allocate a unique external-edit temporary file".to_string())
 }
 
 /// Create a unique local temporary path for a large-file external edit. The empty

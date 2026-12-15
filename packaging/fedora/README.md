@@ -1,7 +1,7 @@
 # Fedora COPR build notes (issue #65)
 
-The spec in this directory (`valkyruessh.spec`) builds the ValkyrieSSH Tauri GUI
-from the GitHub source archive so Fedora users can `dnf install valkyruessh-gui`
+The spec in this directory (`valkyriessh.spec`) builds the ValkyrieSSH Tauri GUI
+from the GitHub source archive so Fedora users can `dnf install valkyriessh-gui`
 and receive updates via `dnf upgrade` from COPR.
 
 ## One-time COPR setup
@@ -14,7 +14,7 @@ copr create --disable-net-default mwbreur ValkyrieSSH   # project name; adjust t
 Then add the spec as the only source via the web UI or:
 
 ```bash
-copr edit -a valkyruessh.spec mwbreur/ValkyrieSSH
+copr edit -a valkyriessh.spec mwbreur/ValkyrieSSH
 ```
 
 ## Building a release in COPR
@@ -22,7 +22,7 @@ copr edit -a valkyruessh.spec mwbreur/ValkyrieSSH
 COPR builds either from an attached SCM or from uploaded sources. Recommended loop:
 
 1. Tag and publish the GitHub release (existing Tauri bundle pipeline).
-2. Bump `Version` in `valkyruessh.spec` and add a `%changelog` entry.
+2. Bump `Version` in `valkyriessh.spec` and add a `%changelog` entry.
 3. Trigger a build:
 
 ```bash
@@ -30,8 +30,8 @@ COPR builds either from an attached SCM or from uploaded sources. Recommended lo
 copr build mwbreur/ValkyrieSSH
 
 # Or upload sources manually per release:
-tar czf valkyruessh-2.6.2.tar.gz --transform 's,^,ValkyrieSSH-v2.6.2/,' .
-copr build mwbreur/ValkyrieSSH --source valkyruessh-2.6.2.tar.gz packaging/fedora/valkyruessh.spec
+tar czf valkyriessh-2.6.2.tar.gz --transform 's,^,ValkyrieSSH-v2.6.2/,' .
+copr build mwbreur/ValkyrieSSH --source valkyriessh-2.6.2.tar.gz packaging/fedora/valkyriessh.spec
 ```
 
 **Verify on the first build:**
@@ -47,8 +47,8 @@ copr build mwbreur/ValkyrieSSH --source valkyruessh-2.6.2.tar.gz packaging/fedor
 ## Local sanity check (optional, not required by CI)
 
 ```bash
-rpmspec --parse packaging/fedora/valkyruessh.spec   # syntax only
-mock -r fedora-rawhide-x86_64 --spec packaging/fedora/valkyruessh.spec
+rpmspec --parse packaging/fedora/valkyriessh.spec   # syntax only
+mock -r fedora-rawhide-x86_64 --spec packaging/fedora/valkyriessh.spec
 ```
 
 Neither `rpmspec` nor `mock` is installed in the dev environment used for this

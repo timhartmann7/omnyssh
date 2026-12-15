@@ -30,7 +30,7 @@ Description: >-
   production safeguards, dynamic port forwarding, and an optional AI
   troubleshooting assistant. Fork of OmnySSH maintained at
   https://github.com/mwbreur/ValkyrieSSH. No account, no telemetry.
-Moniker: valkyruessh
+Moniker: valkyriessh
 Tags:
   - ssh
   - terminal

@@ -1,5 +1,5 @@
 {
-  description = "OmnySSH — TUI SSH dashboard & server manager";
+  description = "ValkyrieSSH — TUI SSH dashboard & server manager";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -49,14 +49,14 @@
             nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.installShellFiles ];
 
             postInstall = ''
-              installManPage doc/omny.1
+              installManPage doc/valkyriessh.1
             '';
 
             meta = with pkgs.lib; {
               inherit (cratePackage) description;
               homepage = workspacePackage.repository;
               license = licenses.asl20;
-              mainProgram = "omny";
+              mainProgram = "valkyriessh";
             };
           }
         );
@@ -69,14 +69,14 @@
             commonArgs
             // {
               inherit cargoArtifacts;
-              cargoClippyExtraArgs = "--workspace --all-targets -- --deny warnings";
+              cargoClippyExtraArgs = "--package valkyriessh-core --package valkyriessh --all-targets -- --deny warnings";
             }
           );
           valkyriessh-test = craneLib.cargoTest (
             commonArgs
             // {
               inherit cargoArtifacts;
-              cargoExtraArgs = "--locked --workspace";
+              cargoExtraArgs = "--locked --package valkyriessh-core --package valkyriessh";
             }
           );
         };
@@ -88,7 +88,7 @@
 
         apps.default = {
           type = "app";
-          program = "${omnyssh}/bin/omny";
+          program = "${valkyriessh}/bin/valkyriessh";
           inherit (valkyriessh) meta;
         };
 

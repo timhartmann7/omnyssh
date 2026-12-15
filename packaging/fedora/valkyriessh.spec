@@ -10,7 +10,7 @@
 
 %global crate valkyriessh-gui
 
-Name:           valkyruessh
+Name:           valkyriessh
 Version:        2.6.2
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
@@ -49,17 +49,17 @@ dashboard with live charts, systemd units and containers, split-pane terminals,
 two-panel SFTP with transfer queue and directory sync, snippets, port
 forwarding and an optional AI troubleshooting assistant.
 
-%package -n valkyruessh-gui
+%package -n valkyriessh-gui
 Summary:        ValkyrieSSH desktop GUI (Tauri)
 Requires:       webkit2gtk4.1
 Requires:       gtk3
 Requires:       libsoup3
 
-%description -n valkyruessh-gui
+%description -n valkyriessh-gui
 Desktop application package for ValkyrieSSH.
 
 %prep
-%autosetup -n ValkyrieSSH-v%{version}
+%autosetup -n ValkyrieSSH-%{version}
 
 %build
 # 1) Build the frontend so tauri's generate_context! can embed it.
@@ -76,28 +76,28 @@ cargo build --release -p %{crate} --bin ValkyrieSSH
 
 %install
 mkdir -p %{buildroot}%{_bindir}
-install -m 0755 target/release/ValkyrieSSH %{buildroot}%{_bindir}/valkyruessh
+install -m 0755 target/release/ValkyrieSSH %{buildroot}%{_bindir}/valkyriessh
 
 # Desktop entry — the repo ships no .desktop file, so generate one here.
 # No icon is packaged yet; add an SVG under %%{_datadir}/icons/hicolor once
 # one exists (Tauri ships icons/128x128.png inside the GUI crate).
 mkdir -p %{buildroot}%{_datadir}/applications
-cat > %{buildroot}%{_datadir}/applications/valkyruessh.desktop <<'EOF'
+cat > %{buildroot}%{_datadir}/applications/valkyriessh.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=ValkyrieSSH
 Comment=SSH dashboard, terminal, SFTP and GPU telemetry
-Exec=valkyruessh
+Exec=valkyriessh
 Terminal=false
 Categories=Network;Utility;
 StartupNotify=true
 EOF
 
-%files -n valkyruessh-gui
+%files -n valkyriessh-gui
 %license LICENSE
 %doc README.md CHANGELOG.md
-%{_bindir}/valkyruessh
-%{_datadir}/applications/valkyruessh.desktop
+%{_bindir}/valkyriessh
+%{_datadir}/applications/valkyriessh.desktop
 
 %changelog
 * Sun Feb 01 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.6.2-1

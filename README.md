@@ -6,7 +6,7 @@
 
 ### Every server you manage, in one window. Dashboard, terminal, SFTP, snippets.
 
-> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & previewable directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **an encrypted credential vault**, **local & dynamic (SOCKS5) port forwarding**, an **opt-in AI troubleshooting assistant with secret redaction**, **OSC 52 clipboard support**, and Windows polish.
+> **About:** **ValkyrieSSH** is an actively maintained Rust + Tauri SSH client and server manager derived from [OmnySSH](https://github.com/timhartmann7/omnyssh) by Tim Hartmann (Apache-2.0), expanded with **split-pane terminal workspaces**, **reconnect + `tmux` reattachment**, **Docker/Podman & systemd/journal management**, **SFTP transfer queue & recursive hash-verified directory sync**, **live NVIDIA GPU/VRAM telemetry & historical metric charts/alerts**, **production host safeguards**, **explicit SSH host-key verification**, **an encrypted credential vault**, **optional end-to-end encrypted cloud config sync (Local / WebDAV)**, **local & dynamic (SOCKS5) port forwarding**, **multi-address failover**, **portable mode**, **i18n (EN / 中文)**, an **opt-in AI troubleshooting assistant with secret redaction**, **OSC 52 clipboard support**, and Windows polish.
 
 <img src="assets/valkyriessh-gui-preview.jpg" alt="ValkyrieSSH Desktop Dashboard" width="900">
 
@@ -48,9 +48,9 @@ No account, no login screen, no telemetry. The app opens with an empty dashboard
 
 ### Package managers
 
-- **Windows (winget, #64):** the installer manifest lives in `packaging/winget/mwbreur.ValkyrieSSH.yaml`. Once submitted to winget-pkgs: `winget install ValkyrieSSH`, updates via `winget upgrade`. The manifest pins the NSIS release asset (`ValkyrieSSH-x86_64-setup.exe`) and must have its SHA256 filled in from the release's `SHA256SUMS` before submission.
-- **Fedora (COPR, #65):** `packaging/fedora/valkyruessh.spec` builds the GUI from source for COPR (`dnf install valkyruessh-gui`, updates via `dnf upgrade`). See `packaging/fedora/README.md` for the copr-cli setup and build loop.
-- **Nix (#65):** `packaging/flake.nix` packages the Tauri GUI (the root `flake.nix` still covers the TUI): `nix build github:mwbreur/ValkyrieSSH/packaging` → `result/bin/valkyruessh`. The cargo hash is a placeholder until the first real build replaces it.
+- **Windows (winget, #64):** installer manifest in `packaging/winget/mwbreur.ValkyrieSSH.yaml` (submitted to `microsoft/winget-pkgs#507304`). Once approved: `winget install mwbreur.ValkyrieSSH`, updates via `winget upgrade`.
+- **Fedora (COPR, #65):** `packaging/fedora/valkyriessh.spec` builds the GUI from source for COPR (`dnf install valkyriessh-gui`, updates via `dnf upgrade`). See `packaging/fedora/README.md` for the COPR setup and build loop.
+- **Nix (#65):** `packaging/flake.nix` packages the Tauri GUI hermetically (the root `flake.nix` covers the TUI): `nix build github:mwbreur/ValkyrieSSH/packaging`.
 
 ### Updating
 - **Desktop GUI:** Open **Settings → Check for updates** (or click the update banner when it appears) to download the latest installer directly from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest). On Windows, run the new `ValkyrieSSH-x86_64-setup.exe` over your existing install — your hosts, settings, thresholds, and saved tabs are preserved.
@@ -68,16 +68,17 @@ Cards for every host with CPU, RAM, disk, and **live NVIDIA GPU & VRAM** (`nvidi
 - **systemd service controls & journal viewer:** Lists `systemctl` services with search and a **Failed only** filter, supports confirmed Start/Stop/Restart, and opens a severity-filtered bounded `journalctl` log viewer.
 - **Per-host alert thresholds & Ignore toggles** (so an AI server intentionally holding 94% VRAM doesn't stay red).
 - **Historical metric charts (`1h` / `24h` / `7d`) & desktop alerts** with min/avg/max summaries, threshold bands, hysteresis, cooldown, recovery notifications, per-host mute, and a local alert history — zero telemetry or cloud upload.
-- Tag grouping, sorting, and drag-and-drop card ordering in the desktop app.
+- **Flexible fleet organization:** clickable tag filter chips, **Online only** filter, hide/unhide individual hosts, host rename, multi-address IP failover (`addresses` fallback on connect errors), sorting, and drag-and-drop card ordering.
 
 ### Split-pane terminals, reconnect & `tmux`
 Full GPU-accelerated (WebGL with automatic DOM fallback) PTY sessions with:
 - **Split-pane workspaces:** switch seamlessly between **1×1**, **1×2 (side-by-side)**, **2×1 (stacked)**, and **2×2 (grid)** layouts without dropping or reconnecting active sessions, with drag-to-resize dividers, per-pane host/tab pickers, and an opt-in **Broadcast input** toggle (off by default, with a prominent status banner when active).
 - **Reconnect & optional `tmux` reattachment:** disconnected, failed, or restored tabs stay readable and offer one-click **Reconnect** or **Reconnect + tmux** (safely attaching or creating a named `tmux` session). You can also set a **Default tmux session** per host in the Host Editor so terminals attach automatically and survive app restarts. Terminal tabs restore across restarts in a disconnected state and never silently auto-connect.
 - **OSC 52 clipboard support:** remote TUI apps over SSH (`tmux`, `vim`/`neovim`, Ariadne, Claude Code, Codex) can copy directly to your local clipboard.
+- **Custom typography, tab protection & flow control:** pick any installed monospace font family & size with live reflow across all open tabs, enable optional **Confirm before closing tabs**, configure per-host **Remote command** / **Force TTY**, and stay responsive under heavy output bursts via bounded frame coalescing.
 
 ### Two panel SFTP, transfer queue & directory sync
-Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress in the **global transfer queue** with automatic bounded retry, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Use **Sync** for a **previewable one-way directory comparison** (`Local → Remote` or `Remote → Local`) grouped into `New`, `Changed`, `Unchanged`, and `Target only` — target-only files are never deleted by default, and overwriting changed files requires explicit confirmation. Downloads are hardened against symlink and parent-directory TOCTOU races (`openat`/`mkdirat` + `O_NOFOLLOW` on Unix, symlink component & post-open metadata verification on Windows). Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
+Local on the left, remote on the right. Tick the files and folders you want and move them across, or drag them from one side to the other, or straight from your file manager onto the server. Watch transfer progress in the **global transfer queue** with automatic bounded retry, cancel transfers or recursive deletions, select many items at once, and see when each file was last changed. Use **Sync** for a **previewable recursive one-way directory comparison** (`Local → Remote` or `Remote → Local`) with optional SHA-256 hash comparison, grouped into `New`, `Changed`, `Unchanged`, and `Target only` — target-only files are never deleted by default, and overwriting changed files requires explicit confirmation. Downloads are hardened against symlink and parent-directory TOCTOU races (`openat`/`mkdirat` + `O_NOFOLLOW` on Unix, symlink component & post-open metadata verification on Windows). Open remote files in the built-in editor and save changes back to the server. Nobody remembers `scp -r` syntax anyway.
 
 ### Snippets & production safeguards
 Save the commands you paste every week. Pick a snippet, tick the hosts to send it to, and run it across all of them at once with parameter substitution (`sudo systemctl restart {{service}}`). Output streams back **live** with a stop control, so a long fan-out never leaves you guessing. Mark sensitive servers as **Production** or **Read-only** — read-only hosts block automated snippet execution, and any run targeting production hosts requires explicit confirmation listing the exact production targets (enforced in the Rust backend as well as the UI).
@@ -100,8 +101,11 @@ Hit ⌘K and start typing. Every host you have, plus every session already open.
 ### Streamer mode
 Swaps every real IP on screen for a fake one. Record a demo or share your screen without leaking client infrastructure.
 
-### Light and dark themes
-Both ship in the app. Switch from the sidebar.
+### Light/dark themes & i18n
+Both light and dark themes ship in the app (switch from the sidebar), along with built-in **English / Simplified Chinese (`zh-CN`)** language switching in Settings.
+
+### Optional encrypted cloud config sync
+Disabled by default. Sync non-secret host, snippet, and app config across machines using a **Local folder** or **WebDAV** backend (HTTPS required for remote endpoints). Payloads are sealed client-side as opaque AES-256-GCM envelopes before leaving your machine — vault secrets and master passwords are never synced — and incoming changes show a preview/confirmation step in Settings before applying.
 
 ### Small
 Around 130 MB of RAM with several sessions open, on a 20 MB download. Termius on the same machine, doing nothing, sat at 649 MB across nine processes. Full numbers in the [comparison](#comparison).

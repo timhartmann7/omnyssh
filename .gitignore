@@ -22,3 +22,4 @@ crates/valkyriessh-gui/ui/test-results/
 crates/valkyriessh-gui/ui/playwright-report/
 crates/valkyriessh-gui/ui/playwright/.cache/
 *.tauri.key
+*.log

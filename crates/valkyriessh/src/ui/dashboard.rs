@@ -325,8 +325,9 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState
                         services: state.services.get(&host.name).map(|s| s.as_slice()),
                         monitoring: host.monitoring,
                         monitor_port: host.monitor_port,
-                        has_forwards: !host.local_forwards.is_empty(),
-                        forward_count: host.local_forwards.len(),
+                        has_forwards: !host.local_forwards.is_empty()
+                            || !host.dynamic_forwards.is_empty(),
+                        forward_count: host.local_forwards.len() + host.dynamic_forwards.len(),
                         tunnel: state.tunnel_statuses.get(&host.name),
                     },
                     is_selected,

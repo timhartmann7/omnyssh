@@ -61,6 +61,34 @@ async deleteHost(name: string) : Promise<Result<null, CommandError>> {
 }
 },
 /**
+ * Parse a PuTTY `.reg` export and return its sessions for preview. Nothing is
+ * written; the frontend shows name/host/port/user per row before import.
+ */
+async importPuttyPreview(path: string) : Promise<Result<PuttySessionDto[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_putty_preview", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Adopt one session from a PuTTY `.reg` export as a manual host in
+ * `hosts.toml`. A same-name host is replaced (the import wins, mirroring the
+ * upsert semantics of `save_host`); otherwise it is appended. The frontend
+ * calls `reloadHosts` afterwards so the merged cache and pollers pick it up.
+ * No secret crosses this boundary: PuTTY exports carry no passwords or key
+ * material, only hostname/port/user.
+ */
+async importPuttyHost(path: string, name: string) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_putty_host", { path, name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * List saved snippets from the shared `snippets.toml` (tech-gui.md §4.2).
  */
 async listSnippets() : Promise<Result<SnippetDto[], CommandError>> {
@@ -1092,7 +1120,7 @@ export type HostEnvironmentDto = "standard" | "development" | "staging" | "produ
  * travel back out: the outbound `HostDto` omits both (§3.4). Inbound only, so it
  * derives `Deserialize` (not `Serialize`).
  */
-export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
+export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; certificateFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
 /**
  * Issue #163: run this command instead of a login shell; blank collapses to `None`.
  */
@@ -1191,6 +1219,15 @@ export type PasswordRequired = { requestId: number; hostName: string; login: str
  * A single process in the "top processes" panel (tech-gui.md §4.1).
  */
 export type ProcessDto = { name: string; cpuPercent: number; memPercent: number }
+/**
+ * One session parsed from a PuTTY saved-session registry export (issue #88) —
+ * the preview row before it is adopted as a host.
+ */
+export type PuttySessionDto = { name: string; hostname: string; port: number; 
+/**
+ * `None` when PuTTY recorded no user; the import defaults it to `root`.
+ */
+username: string | null }
 /**
  * A service detected on a host with its quick-scan metrics (tech-gui.md §4.1).
  */

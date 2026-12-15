@@ -8,6 +8,9 @@
 //! host list (`hosts.toml`).
 
 pub mod app_config;
+/// PuTTY saved-session registry exports (`*.reg`, issue #88): parse the
+/// `Sessions` keys into plain entries the host list can adopt.
+pub mod putty;
 pub mod snippets;
 pub mod ssh_config;
 /// Encrypted password vault (issues #100/#149): argon2id + AES-256-GCM blob,

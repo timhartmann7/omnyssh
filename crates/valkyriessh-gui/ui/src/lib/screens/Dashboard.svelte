@@ -42,6 +42,7 @@
   import { emptyForm, formFromHost } from './hostForm';
   import { clampToScroller, dropTarget, scrollParent, scrollStep, swallowClick } from './cardDrag';
   import HostEditor from './HostEditor.svelte';
+  import PuttyImportModal from './PuttyImportModal.svelte';
   import KeySetupConfirm from './KeySetupConfirm.svelte';
   import Modal from '#lib/components/Modal.svelte';
   import Sparkline from '#lib/components/Sparkline.svelte';
@@ -75,6 +76,7 @@
 
   type Dialog =
     | { kind: 'add' }
+    | { kind: 'putty' }
     | { kind: 'edit'; host: HostDto }
     | { kind: 'delete'; host: HostDto }
     | { kind: 'keySetup'; host: HostDto; rerun: boolean }
@@ -495,6 +497,15 @@
     dialog = null;
   }
 
+  // A PuTTY import succeeded inside the modal: refresh the merged cache, then close.
+  async function afterPuttyImport(): Promise<void> {
+    try {
+      await reloadHosts();
+    } catch (e) {
+      lastError.set(message(e));
+    }
+    dialog = null;
+  }
   const actionBtn =
     'inline-flex items-center gap-1.5 rounded-lg border border-default bg-surface-inset/80 px-3 py-1.5 ' +
     'text-xs font-medium text-fg transition hover:border-accent/60 hover:bg-accent/15 hover:text-accent ' +
@@ -695,6 +706,14 @@
       <button type="button" class={pill} onclick={() => (dialog = { kind: 'add' })}>
         <Icon name="plus" size={13} />
         Add host
+      </button>
+      <button
+        type="button"
+        class={pill}
+        title="Import hosts from a PuTTY saved-session export"
+        onclick={() => (dialog = { kind: 'putty' })}
+      >
+        Import PuTTY
       </button>
     </div>
   </div>
@@ -1102,6 +1121,8 @@
 
 {#if dialog?.kind === 'add'}
   <HostEditor mode="add" initial={emptyForm()} onSubmit={submit} onCancel={() => (dialog = null)} />
+{:else if dialog?.kind === 'putty'}
+  <PuttyImportModal onClose={() => (dialog = null)} onImported={() => void afterPuttyImport()} />
 {:else if dialog?.kind === 'edit'}
   {@const host = dialog.host}
   <HostEditor

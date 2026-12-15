@@ -82,17 +82,20 @@ describe('formToInput — mirrors the TUI to_host', () => {
   });
 
   it('drops blank optionals to undefined so the wire form stays sparse', () => {
-    const r = formToInput(fields({ name: 'n', hostname: 'h', identityFile: '  ', password: '', notes: ' ' }));
+    const r = formToInput(fields({ name: 'n', hostname: 'h', identityFile: '  ', certificateFile: '  ', password: '', notes: ' ' }));
     expect(r.ok && r.input.identityFile).toBeUndefined();
+    // Issue #148: blank means the backend auto-discovers <identity>-cert.pub.
+    expect(r.ok && r.input.certificateFile).toBeUndefined();
     expect(r.ok && r.input.password).toBeUndefined();
     expect(r.ok && r.input.notes).toBeUndefined();
   });
 
   it('keeps identity/password/notes when provided', () => {
     const r = formToInput(
-      fields({ name: 'n', hostname: 'h', identityFile: '~/.ssh/id', password: 's3cret', notes: 'prod box' })
+      fields({ name: 'n', hostname: 'h', identityFile: '~/.ssh/id', certificateFile: '~/.ssh/id-cert.pub', password: 's3cret', notes: 'prod box' })
     );
     expect(r.ok && r.input.identityFile).toBe('~/.ssh/id');
+    expect(r.ok && r.input.certificateFile).toBe('~/.ssh/id-cert.pub');
     expect(r.ok && r.input.password).toBe('s3cret');
     expect(r.ok && r.input.notes).toBe('prod box');
   });
@@ -114,6 +117,8 @@ describe('formFromHost', () => {
     expect(f.notes).toBe('primary');
     // Backend-only fields are never shown — blank means "keep the stored value".
     expect(f.identityFile).toBe('');
+    // Issue #148: the certificate path is backend-side like the identity path.
+    expect(f.certificateFile).toBe('');
     expect(f.password).toBe('');
   });
 
@@ -126,6 +131,7 @@ describe('formFromHost', () => {
       user: 'root',
       port: 2200,
       identityFile: undefined,
+      certificateFile: undefined,
       password: undefined,
       tags: ['ops'],
       notes: 'x',

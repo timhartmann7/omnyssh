@@ -314,7 +314,7 @@ fn resolve_hosts(blocks: &[ConfigBlock], agent_barred: bool) -> Vec<Host> {
                 ..Host::default()
             };
             // Keywords whose first value wins; `localforward` accumulates and
-            // is not tracked here.
+            // `dynamicforward` accumulate and are not tracked here.
             let mut applied: Vec<&str> = Vec::new();
 
             for candidate in blocks {
@@ -330,6 +330,18 @@ fn resolve_hosts(blocks: &[ConfigBlock], agent_barred: bool) -> Vec<Host> {
                                 host = %host.name,
                                 error = %e,
                                 "LocalForward skipped"
+                            ),
+                        }
+                        continue;
+                    }
+                    if keyword == "dynamicforward" {
+                        // ssh appends dynamic forwards from every matching block.
+                        match value.parse::<u16>() {
+                            Ok(port) => host.dynamic_forwards.push(port),
+                            Err(e) => tracing::warn!(
+                                host = %host.name,
+                                error = %e,
+                                "DynamicForward skipped"
                             ),
                         }
                         continue;
@@ -365,6 +377,9 @@ fn apply_directive(host: &mut Host, keyword: &str, value: &str, agent_barred: bo
             }
         }
         "identityfile" => host.identity_file = Some(expand_tilde(value)),
+        // Issue #148: the OpenSSH certificate that authenticates with the identity
+        // key. Unset, OmnySSH auto-discovers `<identity>-cert.pub` like ssh(1).
+        "certificatefile" => host.certificate_file = Some(expand_tilde(value)),
         "identitiesonly" => match value.to_ascii_lowercase().as_str() {
             "yes" | "true" => host.identities_only = true,
             "no" | "false" => {}
@@ -572,6 +587,40 @@ Host web-prod-1
             .unwrap_or("")
             .contains("id_ed25519"));
         assert_eq!(h.proxy_jump.as_deref(), Some("bastion"));
+    }
+
+    /// Issue #148: `CertificateFile` parses like `IdentityFile` — first-wins, and
+    /// the path is tilde-expanded just like every other file keyword.
+    #[test]
+    fn test_certificate_file_keyword_with_tilde_expansion() {
+        let cfg = "\
+Host certbox
+    HostName 10.0.0.9
+    User deploy
+    IdentityFile ~/.ssh/id_ed25519
+    CertificateFile /etc/ssh/users/alice-cert.pub
+    CertificateFile /ignored/second-cert.pub
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts.len(), 1);
+        let h = &hosts[0];
+        // First-obtained-wins, as with every directive here.
+        assert_eq!(
+            h.certificate_file.as_deref(),
+            Some("/etc/ssh/users/alice-cert.pub")
+        );
+        // The tilde form never reaches the host unexpanded.
+        let identity = h.identity_file.clone().expect("identity file parsed");
+        assert!(
+            !identity.starts_with('~'),
+            "tilde left unexpanded: {identity}"
+        );
+        // Compare as path components: the separator is `\` on Windows, so a
+        // string suffix like "/.ssh/…" would spuriously fail there.
+        assert!(
+            std::path::Path::new(&identity).ends_with(".ssh/id_ed25519"),
+            "{identity}"
+        );
     }
 
     #[test]
@@ -861,6 +910,45 @@ Host web
             .map(ToString::to_string)
             .collect();
         assert_eq!(specs, ["8080:localhost:80", "9090:localhost:90"]);
+    }
+
+    #[test]
+    fn test_dynamic_forwards() {
+        let cfg = "\
+Host socks
+    HostName 10.0.0.9
+    DynamicForward 1080
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].dynamic_forwards, [1080]);
+    }
+
+    #[test]
+    fn test_dynamic_forward_accumulates_across_matching_blocks() {
+        // ssh appends dynamic forwards from every matching block; neither wins.
+        let cfg = "\
+Host *
+    DynamicForward 1080
+
+Host socks
+    HostName 10.0.0.9
+    DynamicForward 1081
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].dynamic_forwards, [1080, 1081]);
+    }
+
+    #[test]
+    fn test_unusable_dynamic_forward_skipped() {
+        // A bad port is dropped with a warning; the host and its good ports survive.
+        let cfg = "\
+Host socks
+    DynamicForward not-a-port
+    DynamicForward 70000
+    DynamicForward 1080
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].dynamic_forwards, [1080]);
     }
 
     #[test]

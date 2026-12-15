@@ -30,6 +30,7 @@ use tokio::time;
 
 use crate::event::CoreEvent;
 use crate::ssh::client::Host;
+use crate::ssh::dynamic;
 use crate::ssh::identity;
 use crate::ssh::password;
 use crate::ssh::session::{
@@ -200,7 +201,7 @@ const NO_PASSWORD_RETRY: Duration = Duration::from_secs(60);
 
 /// How often a live tunnel checks that its connection still is. A dead peer
 /// is noticed by the keepalives first; this only picks that up.
-const LIVENESS_CHECK: Duration = Duration::from_secs(1);
+pub(crate) const LIVENESS_CHECK: Duration = Duration::from_secs(1);
 
 /// Runs the tunnels of every host, one task each.
 ///
@@ -257,7 +258,9 @@ impl TunnelManager {
     /// Starts the tunnel of every host marked to start on launch.
     pub fn autostart(&mut self, hosts: &[Host]) {
         for host in hosts {
-            if host.tunnel_autostart && !host.local_forwards.is_empty() {
+            if host.tunnel_autostart
+                && (!host.local_forwards.is_empty() || !host.dynamic_forwards.is_empty())
+            {
                 self.start(host.clone());
             }
         }
@@ -288,7 +291,11 @@ impl TunnelManager {
                 continue;
             }
             match hosts.iter().find(|h| h.name == name) {
-                Some(host) if host.local_forwards.is_empty() => self.stop(&name),
+                Some(host)
+                    if host.local_forwards.is_empty() && host.dynamic_forwards.is_empty() =>
+                {
+                    self.stop(&name);
+                }
                 Some(host) if self.runs.get(&name).is_some_and(|r| changed(&r.host, host)) => {
                     self.start(host.clone());
                 }
@@ -316,6 +323,7 @@ fn changed(before: &Host, after: &Host) -> bool {
         || before.password != after.password
         || before.proxy_jump != after.proxy_jump
         || before.local_forwards != after.local_forwards
+        || before.dynamic_forwards != after.dynamic_forwards
 }
 
 // ---------------------------------------------------------------------------
@@ -346,11 +354,17 @@ async fn run_tunnel(
 /// Holds the ports and keeps the connection up. Returns only once the tunnel
 /// cannot go on.
 async fn serve(host: &Host, tx: &mpsc::Sender<CoreEvent>) -> TunnelStatus {
-    if host.local_forwards.is_empty() {
+    if host.local_forwards.is_empty() && host.dynamic_forwards.is_empty() {
         return TunnelStatus::Failed(String::from("no port forwards are set up for this host"));
     }
     let listeners = match bind_all(&host.local_forwards).await {
         Ok(listeners) => listeners,
+        Err(e) => return TunnelStatus::Failed(e),
+    };
+    // The SOCKS ports bind before the first dial too, so a dropped connection
+    // never hands them to another process.
+    let socks: Arc<[TcpListener]> = match dynamic::bind_all(&host.dynamic_forwards).await {
+        Ok(listeners) => Arc::from(listeners),
         Err(e) => return TunnelStatus::Failed(e),
     };
 
@@ -367,7 +381,18 @@ async fn serve(host: &Host, tx: &mpsc::Sender<CoreEvent>) -> TunnelStatus {
                 Ok(Ok(conn)) => {
                     send_status(tx, &host.name, TunnelStatus::Up).await;
                     let since = Instant::now();
-                    let reason = forward(Arc::new(conn), &listeners, tx, &host.name).await;
+                    let conn = Arc::new(conn);
+                    // The SOCKS listeners serve while this connection is up and
+                    // stop with it, like the fixed-rule forwards below.
+                    let dynamic_task = if socks.is_empty() {
+                        None
+                    } else {
+                        Some(dynamic::serve(Arc::clone(&conn), Arc::clone(&socks)))
+                    };
+                    let reason = forward(Arc::clone(&conn), &listeners, tx, &host.name).await;
+                    if let Some(task) = dynamic_task {
+                        task.abort();
+                    }
                     if since.elapsed() >= STABLE_AFTER {
                         retry = 0;
                     }
@@ -568,7 +593,7 @@ async fn carry(
 /// finishes it all, as ssh closes the local socket once the channel closes — the
 /// reader cannot tell a remote EOF from a close, and writing on after a close
 /// spins in russh until the local peer gives up.
-async fn pump(
+pub(crate) async fn pump(
     socket: TcpStream,
     channel: &mut russh::Channel<russh::client::Msg>,
 ) -> io::Result<()> {
@@ -740,6 +765,10 @@ mod tests {
             .local_forwards
             .push(rule(None, 5432, "localhost", 5432));
         assert!(changed(&before, &moved));
+
+        let mut proxied = before.clone();
+        proxied.dynamic_forwards.push(1080);
+        assert!(changed(&before, &proxied));
 
         let mut readdressed = before.clone();
         readdressed.hostname = String::from("10.0.0.6");

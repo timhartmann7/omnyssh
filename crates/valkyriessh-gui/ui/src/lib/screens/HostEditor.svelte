@@ -206,6 +206,18 @@
             This host already has a private key configured (path kept backend-side for security). Enter a new path above only if you want to replace it.
           </p>
         {/if}
+        <label class={label}>
+          <span>Certificate file</span>
+          <input
+            bind:value={fields.certificateFile}
+            class="{field} font-mono"
+            placeholder="auto-discovered next to the key (~/.ssh/id_ed25519-cert.pub)"
+          />
+        </label>
+        <p class="text-xs text-faint">
+          OpenSSH certificate for this key (omnyssh issue 148). Left blank, the matching
+          &lt;identity&gt;-cert.pub beside the key is used automatically.
+        </p>
       </div>
 
       <label class={label}>

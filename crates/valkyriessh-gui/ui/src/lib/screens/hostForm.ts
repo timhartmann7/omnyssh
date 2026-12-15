@@ -27,6 +27,9 @@ export interface HostFormFields {
   user: string;
   port: string;
   identityFile: string;
+  /** OpenSSH certificate paired with the identity file (issue #148); blank means
+ *  auto-discover `<identityFile>-cert.pub` backend-side. */
+  certificateFile: string;
   password: string;
   tags: string;
   notes: string;
@@ -53,6 +56,7 @@ export function emptyForm(): HostFormFields {
     user: '',
     port: '22',
     identityFile: '',
+    certificateFile: '',
     password: '',
     tags: '',
     notes: '',
@@ -86,7 +90,8 @@ function rowFromForward(f: LocalForwardDto): ForwardRow {
 
 /** Seed the edit form from a `HostDto`. `identityFile`/`password` are intentionally
  *  blank: the DTO omits both (§3.4), so on edit they stay empty and mean "keep the
- *  stored value" — `save_host` preserves them unless the user types a new one. */
+ *  stored value" — `save_host` preserves them unless the user types a new one.
+ *  `certificateFile` is omitted the same way (issue #148). */
 export function formFromHost(h: HostDto): HostFormFields {
   return {
     name: h.name,
@@ -94,6 +99,7 @@ export function formFromHost(h: HostDto): HostFormFields {
     user: h.user,
     port: String(h.port),
     identityFile: '',
+    certificateFile: '',
     password: '',
     tags: h.tags.join(', '),
     notes: h.notes ?? '',
@@ -211,6 +217,7 @@ export function formToInput(f: HostFormFields): HostFormResult {
   if (typeof localForwards === 'string') return { ok: false, error: localForwards };
 
   const identityFile = f.identityFile.trim();
+  const certificateFile = f.certificateFile.trim();
   const password = f.password.trim();
   const notes = f.notes.trim();
   const tags = splitCsv(f.tags);
@@ -234,6 +241,8 @@ export function formToInput(f: HostFormFields): HostFormResult {
       user,
       port,
       identityFile: identityFile || undefined,
+      // Issue #148: blank leaves discovery to the backend's ssh(1) convention.
+      certificateFile: certificateFile || undefined,
       password: password || undefined,
       tags,
       notes: notes || undefined,

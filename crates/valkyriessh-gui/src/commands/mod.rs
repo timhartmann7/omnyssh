@@ -9,6 +9,8 @@ pub mod clipboard;
 pub mod hosts;
 pub mod keysetup;
 pub mod ops;
+/// PuTTY migration (#88): preview a saved-session `.reg` export and adopt sessions.
+pub mod putty;
 pub mod sftp;
 pub mod snippets;
 pub mod terminal;

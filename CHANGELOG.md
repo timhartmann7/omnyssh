@@ -7,6 +7,18 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## Unreleased
+
+### Added
+- **PuTTY session import from Windows Registry files (#88):** Export your PuTTY sessions (Session → Saved Sessions → Export) and use the Dashboard's new **Import PuTTY** action: paste the `.reg` path, preview every session (name, host, port, user), then adopt them one by one or all at once as manual hosts in `hosts.toml`. A same-name host is replaced; "Default Settings" and host-less sessions are skipped.
+- **OpenSSH certificate authentication (#148):** Log in with a CA-signed identity — set `CertificateFile` per host (`~/.ssh/config`, `hosts.toml`, or the Add/Edit form's new "Certificate File" field), and a `<identity>-cert.pub` beside the identity file is discovered automatically; the certificate rides the SSH publickey handshake instead of the bare key, and edits never drop a stored certificate path.
+- **Dynamic port forwarding (`ssh -D` / `DynamicForward`):** A host's tunnel now serves a local SOCKS5 proxy per `DynamicForward` port on `127.0.0.1`; every CONNECT rides its own `direct-tcpip` channel through the SSH connection, and the server resolves the target. Multiple lines accumulate like `LocalForward`, the ports persist in `hosts.toml`, and the proxies bind before the first dial and stop with the connection.
+
+### Fixed
+- **PuTTY `.ppk` passphrase prompting (#88):** An encrypted PuTTY key now asks for its passphrase instead of failing — ssh-key wraps PPK encryption as its own error spelling rather than `KeyIsEncrypted`, and both are recognized, retried with the entered passphrase, and kept in memory only.
+
+---
+
 ## 2.4.2 (2026-12-13)
 
 ### Performance

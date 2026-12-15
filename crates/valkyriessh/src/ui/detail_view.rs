@@ -12,7 +12,9 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{forwards_value, AppAction, AppState, SnippetPopup, ViewState};
+use crate::app::{
+    dynamic_forwards_value, forwards_value, AppAction, AppState, SnippetPopup, ViewState,
+};
 use crate::ui::theme::threshold_color;
 use crate::ui::theme::Theme;
 use valkyriessh_core::event::{DetectedService, Metrics, ServiceKind};
@@ -215,8 +217,15 @@ fn render_header(
 
     // The forwards come before the state so a long failure reason is what
     // gets clipped.
-    if !host.local_forwards.is_empty() {
-        let forwards = forwards_value(host);
+    if !host.local_forwards.is_empty() || !host.dynamic_forwards.is_empty() {
+        let mut parts: Vec<String> = Vec::new();
+        if !host.local_forwards.is_empty() {
+            parts.push(forwards_value(host));
+        }
+        if !host.dynamic_forwards.is_empty() {
+            parts.push(format!("socks {}", dynamic_forwards_value(host)));
+        }
+        let forwards = parts.join(", ");
         let (state, color) = match tunnel {
             Some(TunnelStatus::Up) => (String::from("up"), theme.text_success),
             Some(TunnelStatus::Connecting) => (String::from("connecting"), theme.text_warning),

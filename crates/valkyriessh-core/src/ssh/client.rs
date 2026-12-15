@@ -127,6 +127,12 @@ pub struct Host {
     /// Path to the private key file (e.g. `~/.ssh/id_ed25519`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity_file: Option<String>,
+    /// Path to the OpenSSH certificate that authenticates with the identity key
+    /// (issue #148). Unset, ssh(1)'s convention applies: `<identity>-cert.pub`
+    /// next to the identity file is auto-discovered. Optional in `hosts.toml`, so
+    /// configs written before this field still deserialize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_file: Option<String>,
     /// Offer only the identity file's key (the default keys without one), even
     /// from the agent: `IdentitiesOnly yes`. An agent holding many keys would
     /// otherwise use up the server's `MaxAuthTries` first.
@@ -179,6 +185,11 @@ pub struct Host {
         deserialize_with = "readable_forwards"
     )]
     pub local_forwards: Vec<LocalForward>,
+    /// Local SOCKS5 proxy ports (`ssh -D`) this host's tunnel serves. Each port
+    /// listens on the loopback only, and every CONNECT through it rides its own
+    /// `direct-tcpip` channel over the same connection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamic_forwards: Vec<u16>,
     /// Start the tunnel when OmnySSH starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tunnel_autostart: bool,
@@ -240,6 +251,7 @@ impl Default for Host {
             user: default_user(),
             port: default_port(),
             identity_file: None,
+            certificate_file: None,
             identities_only: false,
             password: None,
             proxy_jump: None,
@@ -253,6 +265,7 @@ impl Default for Host {
             monitoring: MonitorMode::default(),
             monitor_port: None,
             local_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
             tunnel_autostart: false,
             forward_agent: false,
             remote_command: None,
@@ -325,6 +338,30 @@ mod tests {
         let back: Host = toml::from_str(&written).expect("parse back");
         assert_eq!(back.remote_command.as_deref(), Some("/bin/sh -l"));
         assert!(back.force_tty);
+    }
+
+    /// Issue #148: a `hosts.toml` written before `certificate_file` existed still
+    /// parses, an untouched host never gains the key on disk, and a set value
+    /// round-trips.
+    #[test]
+    fn certificate_file_round_trips_and_stays_absent_when_unset() {
+        let host: Host = toml::from_str("name = \"web\"\nhostname = \"10.0.0.1\"\n")
+            .expect("a host without the #148 field still parses");
+        assert_eq!(host.certificate_file, None);
+
+        let written = toml::to_string(&host).expect("serialize");
+        assert!(!written.contains("certificate_file"), "{written}");
+
+        let host = Host {
+            certificate_file: Some(String::from("~/.ssh/id_ed25519-cert.pub")),
+            ..Host::default()
+        };
+        let written = toml::to_string(&host).expect("serialize");
+        let back: Host = toml::from_str(&written).expect("parse back");
+        assert_eq!(
+            back.certificate_file.as_deref(),
+            Some("~/.ssh/id_ed25519-cert.pub")
+        );
     }
 
     /// The wire and the TUI form spell the mode differently, so a hand-edited

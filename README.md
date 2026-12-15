@@ -109,7 +109,9 @@ Keys with a passphrase work too. When a key is encrypted, ValkyrieSSH asks for i
 
 ### Windows `.ssh/config` & passwordless setup
 
-ValkyrieSSH automatically reads **`%USERPROFILE%\.ssh\config`** on Windows (for example, `C:\Users\<you>\.ssh\config`) at startup — never writing to it — and imports every `Host` entry along with `HostName`, `User`, `Port`, `IdentityFile`, `LocalForward`, and `ProxyJump`.
+ValkyrieSSH automatically reads **`%USERPROFILE%\\.ssh\\config`** on Windows (for example, `C:\\Users\\<you>\\.ssh\\config`) at startup — never writing to it — and imports every `Host` entry along with `HostName`, `User`, `Port`, `IdentityFile`, `LocalForward`, and `ProxyJump`.
+
+Coming from PuTTY? Export your saved sessions (Session → Saved Sessions → Export) as a `.reg` file and use the Dashboard's **Import PuTTY** action to preview and adopt them as hosts. PuTTY `.ppk` identity files are supported too — an encrypted one prompts for its passphrase once, in memory.
 
 To set up a passwordless entry on Windows:
 
@@ -184,6 +186,8 @@ Full options, keybindings and config examples: `man valkyriessh`.
 **macOS: hosts on your network fail with "No route to host".** macOS lets an app reach devices on the local network only once you allow it. Turn ValkyrieSSH on in System Settings → Privacy & Security → Local Network (off and on again if it already is), then reopen the app. For `valkyriessh`, the terminal app it runs in needs the same permission; Apple's Terminal has it already.
 
 **Synology: the terminal ends with "Permission denied, please try again." right after the password.** DSM gives a shell only to members of the administrators group, and only while Control Panel → Terminal & SNMP → Enable SSH service is on. Other accounts can still use SFTP.
+
+**Linux Wayland: titlebar looks foreign (GNOME) or its window buttons do nothing until maximized (KDE Plasma).** Fixed by the tao 0.36+ server-side-decoration update this app builds against — if you still see it, your build predates the fix. The app prints which display backend a launch got (`ValkyrieSSH: running on Wayland (…)`) to stderr; forcing XWayland (`GDK_BACKEND=x11 valkyriessh`) and the WebKit software-rendering switch are covered in [doc/linux-wayland.md](doc/linux-wayland.md).
 
 ---
 

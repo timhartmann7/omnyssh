@@ -25,6 +25,7 @@ use commands::ops::{
     container_action, container_logs, fetch_systemd_journal, list_containers, list_systemd_units,
     sftp_plan_sync, systemd_unit_action,
 };
+use commands::putty::{import_putty_host, import_putty_preview};
 use commands::sftp::{
     list_local_dir, list_local_roots, local_delete, local_mkdir, local_prepare_external_edit,
     local_read_file, local_rename, local_write_file, preview_local_file, sftp_cancel,
@@ -115,6 +116,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             reload_hosts,
             save_host,
             delete_host,
+            import_putty_preview,
+            import_putty_host,
             list_snippets,
             save_snippet,
             delete_snippet,
@@ -302,7 +305,46 @@ fn exec_software_render_retry() -> std::io::Error {
     failure
 }
 
+// -- display backend note (#146 / #120, doc/linux-wayland.md) ------------------
+// Decoration bugs under GNOME and KDE were fixed upstream in tao 0.36 (the app builds
+// against 0.37); what is left is knowing which backend a bug report was filed against.
+// A pure read of the compositor environment, printed to stderr at startup — it never
+// changes behaviour.
+#[cfg(target_os = "linux")]
+fn display_backend_line() -> String {
+    backend_line(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        std::env::var("GDK_BACKEND").ok().as_deref(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn backend_line(
+    wayland_display: Option<&std::ffi::OsStr>,
+    session_type: Option<&str>,
+    gdk_backend: Option<&str>,
+) -> String {
+    // An explicit GDK_BACKEND=x11 wins even inside a Wayland session.
+    if gdk_backend == Some("x11") {
+        return "running on X11 (GDK_BACKEND=x11)".to_string();
+    }
+    // Tao reaches native Wayland when the compositor names its socket; the session
+    // type confirms it, because some environments export a stale WAYLAND_DISPLAY.
+    match wayland_display {
+        Some(display) if !display.is_empty() && session_type == Some("wayland") => {
+            format!("running on Wayland ({})", display.to_string_lossy())
+        }
+        _ => "running on X11/XWayland".to_string(),
+    }
+}
+
 fn main() {
+    // Which display backend a Linux launch got — the one fact every decoration bug
+    // report needs first. stderr only; nothing depends on it.
+    #[cfg(target_os = "linux")]
+    eprintln!("ValkyrieSSH: {}", display_backend_line());
+
     let builder = specta_builder();
 
     #[cfg(debug_assertions)]
@@ -478,5 +520,43 @@ mod tests {
         assert!(!should_retry_software_rendering(false, false, true));
         // Both guards at once, in case one is ever dropped.
         assert!(!should_retry_software_rendering(false, true, true));
+    }
+
+    /// The startup note reports the backend Tao will actually use (#146 / #120):
+    /// native Wayland only when both the socket and the session say so, an explicit
+    /// GDK_BACKEND=x11 wins outright.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_display_backend_line_names_the_compositor_session() {
+        use super::backend_line;
+        assert_eq!(
+            backend_line(
+                Some(std::ffi::OsStr::new("wayland-0")),
+                Some("wayland"),
+                None
+            ),
+            "running on Wayland (wayland-0)"
+        );
+        // A stale socket outside a Wayland session is XWayland.
+        assert_eq!(
+            backend_line(Some(std::ffi::OsStr::new("wayland-0")), Some("x11"), None),
+            "running on X11/XWayland"
+        );
+        // Neither set: plain X11.
+        assert_eq!(backend_line(None, None, None), "running on X11/XWayland");
+        // An empty socket names nothing.
+        assert_eq!(
+            backend_line(Some(std::ffi::OsStr::new("")), Some("wayland"), None),
+            "running on X11/XWayland"
+        );
+        // The user's override wins even inside a Wayland session.
+        assert_eq!(
+            backend_line(
+                Some(std::ffi::OsStr::new("wayland-0")),
+                Some("wayland"),
+                Some("x11")
+            ),
+            "running on X11 (GDK_BACKEND=x11)"
+        );
     }
 }

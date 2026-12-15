@@ -14,6 +14,7 @@ import type {
   GeneralConfigDto,
   HostDto,
   HostInputDto,
+  PuttySessionDto,
   SnippetDto,
   SyncFileInputDto,
   SyncPlanDto,
@@ -48,6 +49,18 @@ export async function deleteHost(name: string): Promise<void> {
   if (res.status === "error") throw new Error(res.error.message);
 }
 
+/** Parse a PuTTY saved-session registry export (`*.reg`) for preview (issue #88). */
+export async function importPuttyPreview(path: string): Promise<PuttySessionDto[]> {
+  const res = await commands.importPuttyPreview(path);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Adopt one PuTTY session as a manual host in `hosts.toml`. Call `reloadHosts` after. */
+export async function importPuttyHost(path: string, name: string): Promise<void> {
+  const res = await commands.importPuttyHost(path, name);
+  if (res.status === "error") throw new Error(res.error.message);
+}
 /** Read the saved snippets from the shared `snippets.toml`. */
 export async function listSnippets(): Promise<SnippetDto[]> {
   const res = await commands.listSnippets();

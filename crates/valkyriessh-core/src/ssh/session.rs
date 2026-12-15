@@ -25,7 +25,9 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use russh::client::{self, Handle};
-use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{
+    Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+};
 use russh::{cipher, compression, kex, mac, ChannelMsg};
 use tokio::sync::watch;
 use tokio::time;
@@ -1588,10 +1590,39 @@ async fn authenticate(
     //    refusal counts towards its MaxAuthTries.
     if let Some(key_path) = &host.identity_file {
         if !refused_before(key_path, &turned_down).await {
-            match try_key_auth(&mut handle, &user, key_path, &mut rsa, no_method).await {
-                Ok(true) => return Ok((handle, KeyAuth::Accepted)),
-                Ok(false) => {}
-                Err(e) => note_encrypted(&mut encrypted_key, e, true)?,
+            // Issue #148: when an OpenSSH certificate pairs with this key — a
+            // configured CertificateFile, or one discovered beside the identity by
+            // ssh(1)'s convention — the login goes through certificate auth. An
+            // explicit CertificateFile that will not load surfaces its error here;
+            // nothing downgrades silently.
+            match identity::resolve_certificate(host.certificate_file.as_deref(), key_path) {
+                Some(source) => {
+                    let (cert_path, explicit) = match source {
+                        identity::CertificateSource::Explicit(path) => (path, true),
+                        identity::CertificateSource::Discovered(path) => (path, false),
+                    };
+                    match try_cert_auth(
+                        &mut handle,
+                        &user,
+                        key_path,
+                        &cert_path,
+                        explicit,
+                        &mut rsa,
+                        no_method,
+                    )
+                    .await
+                    {
+                        Ok(true) => return Ok((handle, KeyAuth::Accepted)),
+                        Ok(false) => {}
+                        Err(e) => note_encrypted(&mut encrypted_key, e, true)?,
+                    }
+                }
+                None => match try_key_auth(&mut handle, &user, key_path, &mut rsa, no_method).await
+                {
+                    Ok(true) => return Ok((handle, KeyAuth::Accepted)),
+                    Ok(false) => {}
+                    Err(e) => note_encrypted(&mut encrypted_key, e, true)?,
+                },
             }
         }
     }
@@ -1608,13 +1639,39 @@ async fn authenticate(
             if refused_before(&path_str, &turned_down).await {
                 continue;
             }
-            match try_key_auth(&mut handle, &user, &path_str, &mut rsa, no_method).await {
-                Ok(true) => return Ok((handle, KeyAuth::Accepted)),
-                Ok(false) => {}
-                Err(e) if host.identity_file.is_none() => {
-                    note_encrypted(&mut encrypted_key, e, false)?
+            // Issue #148: a certificate discovered beside a default identity is
+            // used the same way. A configured CertificateFile stays tied to the
+            // IdentityFile above — pairing it with an unrelated default key would
+            // only burn MaxAuthTries, as ssh(1) does not either.
+            match identity::resolve_certificate(None, &path_str) {
+                Some(identity::CertificateSource::Discovered(cert_path)) => {
+                    match try_cert_auth(
+                        &mut handle,
+                        &user,
+                        &path_str,
+                        &cert_path,
+                        false,
+                        &mut rsa,
+                        no_method,
+                    )
+                    .await
+                    {
+                        Ok(true) => return Ok((handle, KeyAuth::Accepted)),
+                        Ok(false) => {}
+                        Err(e) if host.identity_file.is_none() => {
+                            note_encrypted(&mut encrypted_key, e, false)?
+                        }
+                        Err(e) => stalled(e)?,
+                    }
                 }
-                Err(e) => stalled(e)?,
+                _ => match try_key_auth(&mut handle, &user, &path_str, &mut rsa, no_method).await {
+                    Ok(true) => return Ok((handle, KeyAuth::Accepted)),
+                    Ok(false) => {}
+                    Err(e) if host.identity_file.is_none() => {
+                        note_encrypted(&mut encrypted_key, e, false)?
+                    }
+                    Err(e) => stalled(e)?,
+                },
             }
         }
     }
@@ -1622,6 +1679,65 @@ async fn authenticate(
     Ok((handle, KeyAuth::Rejected { encrypted_key }))
 }
 
+/// Key + certificate login (issue #148): the same key ssh(1) would offer, signed
+/// alongside its OpenSSH certificate through russh's `authenticate_openssh_cert`.
+/// Passphrase-protected keys work as they do for [`try_key_auth`] — the cached
+/// unlock applies — and an unusable *discovered* cert warns and falls back to the
+/// plain key. An *explicit* CertificateFile (one the user configured by name) is
+/// different: its failure surfaces instead of silently downgrading, so a typo in
+/// `hosts.toml` or `~/.ssh/config` cannot turn a cert login into a plain-key one
+/// the server may reject after counting attempts.
+///
+/// Deferred: an end-to-end login against a server that trusts the signing CA.
+/// russh's server-side verification setup is heavy for unit scope; discovery and
+/// loading are covered by the tests in [`crate::ssh::identity`].
+async fn try_cert_auth(
+    handle: &mut Handle<KnownHostsHandler>,
+    user: &str,
+    key_path: &str,
+    cert_path: &str,
+    explicit: bool,
+    rsa: &mut RsaHash,
+    no_method: &AtomicBool,
+) -> anyhow::Result<bool> {
+    // Loading the key and the certificate are both file I/O — one blocking task.
+    let path = key_path.to_string();
+    let cert = cert_path.to_string();
+    let loaded =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<(PrivateKey, Certificate)> {
+            let key_pair = identity::load_key_pair(&path)?;
+            let cert = russh::keys::load_openssh_certificate(&cert)
+                .with_context(|| format!("could not load the certificate {cert}"))?;
+            Ok((key_pair, cert))
+        })
+        .await
+        // One `?`: the join error is fatal, but the inner load result stays a value —
+        // a discovered cert's failure falls back below instead of ending the login.
+        .context("spawn_blocking panicked")?;
+
+    let (key_pair, cert) = match loaded {
+        Ok(pair) => pair,
+        Err(e) if !explicit => {
+            tracing::warn!(
+                error = %e,
+                "the certificate beside the identity file is unusable; falling back to plain key auth"
+            );
+            return try_key_auth(handle, user, key_path, rsa, no_method).await;
+        }
+        Err(e) => return Err(e),
+    };
+
+    // russh signs file keys itself, so giving up on the wait leaves it free.
+    let result = time::timeout(
+        AUTH_TIMEOUT,
+        handle.authenticate_openssh_cert(user, Arc::new(key_pair), cert),
+    )
+    .await
+    .map_err(|_| Stalled)?
+    .context("authenticate_openssh_cert")?;
+    note_methods(&result, no_method);
+    Ok(result.success())
+}
 /// Whether the key at `path` is one the server turned down through the agent.
 /// Never an RSA key: some agents sign with SHA-1 whatever hash is asked for, and
 /// the file key then signs as [`RsaHash`] says.

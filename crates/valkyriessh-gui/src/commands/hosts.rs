@@ -118,7 +118,8 @@ pub async fn delete_host(name: String, state: State<'_, GuiState>) -> Result<(),
 
 /// Upsert `input` into the manual host list by name. A new name appends; an existing
 /// name is an in-place edit that **preserves every field the edit form cannot observe**
-/// — password, identity file, and proxy jump (the outbound `HostDto` omits all three,
+/// — password, identity file, certificate file, dynamic-forward ports, and proxy
+/// jump (the outbound `HostDto` omits these,
 /// §3.4, so the form leaves them blank on edit), plus key-setup metadata, the
 /// SSH-config rename origin, `IdentitiesOnly`, and a monitoring mode the payload
 /// left out. Editing e.g. notes therefore never drops a stored secret or a recorded
@@ -147,8 +148,16 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
             host.identity_file = host
                 .identity_file
                 .or_else(|| existing.identity_file.clone());
+            // Issue #148: same treatment as the identity file — blank on the edit
+            // form means "keep what is stored".
+            host.certificate_file = host
+                .certificate_file
+                .or_else(|| existing.certificate_file.clone());
             host.proxy_jump = host.proxy_jump.or_else(|| existing.proxy_jump.clone());
             host.identities_only = existing.identities_only;
+            // The form cannot observe dynamic ports either (#126 GUI surface is
+            // deferred), so the stored set rides through an edit untouched.
+            host.dynamic_forwards = existing.dynamic_forwards.clone();
             host.key_setup_date = existing.key_setup_date.clone();
             host.password_auth_disabled = existing.password_auth_disabled;
             host.original_ssh_host = existing.original_ssh_host.clone();
@@ -162,6 +171,10 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
             if let Some(imported) = imported {
                 host.proxy_jump = host.proxy_jump.or(imported.proxy_jump);
                 host.identity_file = host.identity_file.or(imported.identity_file);
+                if host.dynamic_forwards.is_empty() {
+                    host.dynamic_forwards = imported.dynamic_forwards.clone();
+                }
+                host.certificate_file = host.certificate_file.or(imported.certificate_file);
                 host.identities_only = imported.identities_only;
                 // Which `~/.ssh/config` entry this copy stands in for. Inert while the
                 // names match — `merge_hosts` already drops the import on the name — but
@@ -184,7 +197,11 @@ fn remove(hosts: &mut Vec<Host>, name: &str) {
 /// Load the manual host list, apply `mutate`, and write it back off the async worker
 /// (parsing + atomic write are blocking I/O). `save_hosts` re-filters to manual, so
 /// SSH-config imports are never persisted (tech-gui.md §4.2).
-async fn persist(mutate: impl FnOnce(&mut Vec<Host>) + Send + 'static) -> Result<(), CommandError> {
+/// Read-modify-write the persistent manual host list (`hosts.toml`) on a blocking
+/// task. Shared by the host CRUD commands and the PuTTY import (issue #88).
+pub(crate) async fn persist(
+    mutate: impl FnOnce(&mut Vec<Host>) + Send + 'static,
+) -> Result<(), CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut hosts = load_hosts()?;
         mutate(&mut hosts);
@@ -212,6 +229,7 @@ mod tests {
             user: "root".to_string(),
             port: 22,
             identity_file: None,
+            certificate_file: None,
             password: None,
             proxy_jump: None,
             tags: vec![],
@@ -264,6 +282,7 @@ mod tests {
             name: "web".to_string(),
             password: Some("keep-me".to_string()),
             identity_file: Some("/keys/id".to_string()),
+            certificate_file: Some("/keys/id-cert.pub".to_string()),
             proxy_jump: Some("bastion".to_string()),
             identities_only: true,
             key_setup_date: Some("2026-01-01".to_string()),
@@ -277,6 +296,8 @@ mod tests {
         assert!(h.identities_only);
         assert_eq!(h.password.as_deref(), Some("keep-me"));
         assert_eq!(h.identity_file.as_deref(), Some("/keys/id"));
+        // Issue #148: the certificate path is kept like the identity path.
+        assert_eq!(h.certificate_file.as_deref(), Some("/keys/id-cert.pub"));
         assert_eq!(h.proxy_jump.as_deref(), Some("bastion"));
         assert_eq!(h.key_setup_date.as_deref(), Some("2026-01-01"));
         assert_eq!(h.password_auth_disabled, Some(true));
@@ -328,16 +349,23 @@ mod tests {
         let imported = Host {
             name: "internal".to_string(),
             identity_file: Some("/keys/from-ssh-config".to_string()),
+            certificate_file: Some("/keys/from-ssh-config-cert.pub".to_string()),
             source: HostSource::SshConfig,
             ..Host::default()
         };
         let mut hosts = vec![];
         let mut edit = input("internal");
         edit.identity_file = Some("/keys/typed-by-hand".to_string());
+        edit.certificate_file = Some("/keys/typed-by-hand-cert.pub".to_string());
         upsert(&mut hosts, edit, Some(imported));
         assert_eq!(
             hosts[0].identity_file.as_deref(),
             Some("/keys/typed-by-hand")
+        );
+        // Issue #148: what the form typed wins over the import's certificate too.
+        assert_eq!(
+            hosts[0].certificate_file.as_deref(),
+            Some("/keys/typed-by-hand-cert.pub")
         );
     }
 

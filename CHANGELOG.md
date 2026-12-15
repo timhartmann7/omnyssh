@@ -9,6 +9,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+---
+
+## 2.7.0 (2026-12-16)
+
 ### Added
 - **Cloud configuration sync — phase 3 user-facing UI (#66, #67, #91):** GUI **Cloud Sync** section in Settings with preview/confirm import before applying incoming changes, plus TUI sync status.
 - **Recursive SFTP directory sync & SHA-256 hash comparison (#11, #92):** Recursive directory traversal and optional SHA-256 content-hash comparison for previewable one-way sync.

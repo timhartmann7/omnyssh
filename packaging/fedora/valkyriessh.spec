@@ -11,7 +11,7 @@
 %global crate valkyriessh-gui
 
 Name:           valkyriessh
-Version:        2.6.2
+Version:        2.7.0
 Release:        1%{?dist}
 Summary:        Native desktop GUI for the ValkyrieSSH SSH dashboard, terminal and SFTP
 
@@ -100,5 +100,8 @@ EOF
 %{_datadir}/applications/valkyriessh.desktop
 
 %changelog
+* Wed Dec 16 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.7.0-1
+- Release v2.7.0 (encrypted vault, cloud sync, SOCKS5, SSH certs, PuTTY import, AI assistant, recursive SFTP sync, i18n, portable mode).
+
 * Sun Feb 01 2026 ValkyrieSSH Maintainers <maint@localhost> - 2.6.2-1
 - Initial COPR packaging scaffold (#65) — update this entry on every version bump.

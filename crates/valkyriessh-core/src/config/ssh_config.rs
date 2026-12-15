@@ -2,9 +2,30 @@
 //!
 //! Supported directives: `Host`, `HostName`, `User`, `Port`,
 //! `IdentityFile`, `IdentitiesOnly`, `ProxyJump`, `LocalForward`, `ForwardAgent`,
-//! `Include`.
-//! Wildcard `Host` and `Match` blocks are skipped, except that a `ForwardAgent no`
-//! there, or in the global section, keeps the agent from every host after it.
+//! `RemoteCommand`, `RequestTTY`, `Include`.
+//!
+//! Wildcard `Host` blocks (`Host *`, `Host *.internal`, …) apply, as in ssh(1):
+//! parsing runs in two phases — blocks are collected in file order, then every
+//! concrete host resolves against all of them. For each directive the **first
+//! value obtained from a matching block wins** (OpenSSH first-obtained-wins),
+//! so a `Host *` block placed BEFORE a concrete host shadows it for any keyword
+//! set there — the classic ssh ordering footgun, intended here because it is
+//! what ssh(1) does. `LocalForward` is the exception: forwards accumulate from
+//! every matching block, as ssh appends them. Directives in the leading global
+//! section (before any `Host` line) form a block that matches every host.
+//!
+//! Caveats:
+//! - `!negation` patterns are out of scope for v1: a pattern starting with `!`
+//!   is skipped (with a warning) and contributes nothing to matching. A block
+//!   whose patterns are all negations simply never matches.
+//! - Patterns are matched against the host alias case-insensitively (ssh(1)
+//!   matches the host argument), not against a resolved canonical name.
+//! - `Match` blocks stay skipped: their directives apply by condition, which is
+//!   not evaluated here. A `ForwardAgent no` inside one still keeps the agent
+//!   from every host after it, as before.
+//! - An `Include` is read in place: the blocks it brings in keep include order,
+//!   and blocks from a later Include cannot win first-obtained values of an
+//!   earlier block — the same class of ordering limitation ssh has.
 //!
 //! The original file is **never modified**.
 
@@ -14,21 +35,23 @@ use std::path::{Path, PathBuf};
 use crate::ssh::client::{Host, HostSource};
 use crate::ssh::tunnel::LocalForward;
 
-/// Parses the text of an SSH config file and returns all non-wildcard hosts.
+/// Parses the text of an SSH config file and returns all hosts.
 ///
-/// `Host *` entries are silently skipped.
-/// `Include` recursion is limited to 3 levels to prevent cycles; relative
-/// patterns resolve against `~/.ssh`, as `ssh_config(5)` specifies for a user
-/// configuration.
+/// Wildcard `Host` blocks contribute their directives to the hosts they match;
+/// they do not themselves become entries. `Include` recursion is limited to 3
+/// levels to prevent cycles; relative patterns resolve against `~/.ssh`, as
+/// `ssh_config(5)` specifies for a user configuration.
 pub fn parse_ssh_config(content: &str) -> Vec<Host> {
     let mut visited: HashSet<PathBuf> = HashSet::new();
-    parse_content(
+    let mut agent_barred = false;
+    let blocks = collect_blocks(
         content,
         default_include_base().as_deref(),
         0,
         &mut visited,
-        &mut false,
-    )
+        &mut agent_barred,
+    );
+    resolve_hosts(&blocks, agent_barred)
 }
 
 /// Loads and parses an SSH config file from disk.
@@ -43,13 +66,15 @@ pub fn load_from_file(path: &Path) -> anyhow::Result<Vec<Host>> {
         .filter(|p| !p.as_os_str().is_empty())
         .map_or_else(default_include_base, |p| Some(p.to_path_buf()));
     let mut visited: HashSet<PathBuf> = HashSet::new();
-    Ok(parse_content(
+    let mut agent_barred = false;
+    let blocks = collect_blocks(
         &content,
         base.as_deref(),
         0,
         &mut visited,
-        &mut false,
-    ))
+        &mut agent_barred,
+    );
+    Ok(resolve_hosts(&blocks, agent_barred))
 }
 
 /// `~/.ssh` — where `ssh_config(5)` resolves a relative `Include` in a user
@@ -59,36 +84,55 @@ fn default_include_base() -> Option<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 1: collect blocks in file order
+// ---------------------------------------------------------------------------
+
+/// What a collected [`ConfigBlock`] applies to and whether it emits entries.
+enum BlockKind {
+    /// The leading global section (before any `Host` line): matches every host,
+    /// never emits an entry.
+    Global,
+    /// A `Host` block. Every concrete pattern becomes one entry; wildcard
+    /// patterns only contribute directives to the hosts they match.
+    Host { patterns: Vec<String> },
+}
+
+/// One `Host` or global section as collected, before resolution.
+struct ConfigBlock {
+    kind: BlockKind,
+    /// Keyword/value pairs in file order; keywords are lower-cased.
+    directives: Vec<(String, String)>,
+}
+
+// ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// `agent_barred` is set by a `ForwardAgent no` in a place this parser does not
-/// read hosts from — the global section, a wildcard `Host`, a `Match` — which ssh(1)
-/// may take first for any host after it. Shared with the files an `Include` pulls in,
-/// which ssh(1) reads in place.
-fn parse_content(
+/// `agent_barred` is set by a `ForwardAgent no` inside a `Match` block — the one
+/// place this parser still does not read hosts from, so ssh(1) may take that `no`
+/// first for any host after it. Shared with the files an `Include` pulls in,
+/// which ssh(1) reads in place. Wildcard and global sections no longer need this
+/// carve-out: their blocks match concretely and win by file order instead.
+fn collect_blocks(
     content: &str,
     base: Option<&Path>,
     depth: usize,
     visited: &mut HashSet<PathBuf>,
     agent_barred: &mut bool,
-) -> Vec<Host> {
+) -> Vec<ConfigBlock> {
     if depth > 3 {
         return Vec::new();
     }
 
-    let mut hosts: Vec<Host> = Vec::new();
-    let mut current: Option<Host> = None;
-    // Hosts pulled in by an Include that sat inside a Host block. Appended once
-    // the enclosing host is flushed, so the list keeps the config's own order.
-    let mut deferred: Vec<Host> = Vec::new();
-    // True when we are inside a wildcard `Host *` block (skip directives).
-    let mut in_wildcard = false;
-    // ForwardAgent is first-wins, as in ssh(1): a later `yes` in the same block
-    // must not turn on what an earlier `no` kept off.
-    let mut agent_seen = false;
-    // So is IdentitiesOnly.
-    let mut identities_seen = false;
+    let mut blocks: Vec<ConfigBlock> = Vec::new();
+    // The leading global section collects into a block matching every host.
+    let mut current = Some(ConfigBlock {
+        kind: BlockKind::Global,
+        directives: Vec::new(),
+    });
+    // Blocks pulled in by an Include inside a Host block. Appended once the
+    // enclosing block flushes, so entries keep the config's own order.
+    let mut deferred: Vec<ConfigBlock> = Vec::new();
 
     for raw_line in content.lines() {
         let line = strip_comment(raw_line).trim().to_string();
@@ -102,112 +146,35 @@ fn parse_content(
 
         match keyword.to_lowercase().as_str() {
             "host" => {
-                // Flush previous host before starting a new block.
-                if let Some(h) = current.take() {
-                    hosts.push(h);
-                }
-                hosts.append(&mut deferred);
-                agent_seen = false;
-                identities_seen = false;
-                in_wildcard = value.contains('*') || value.contains('?');
-                if !in_wildcard {
-                    let h = Host {
-                        name: value.to_string(),
-                        source: HostSource::SshConfig,
-                        ..Host::default()
-                    };
-                    current = Some(h);
-                } else {
-                    current = None;
-                }
-            }
-            "hostname" if !in_wildcard => {
-                if let Some(ref mut h) = current {
-                    h.hostname = value.to_string();
-                }
-            }
-            "user" if !in_wildcard => {
-                if let Some(ref mut h) = current {
-                    h.user = value.to_string();
-                }
-            }
-            "port" if !in_wildcard => {
-                if let Some(ref mut h) = current {
-                    if let Ok(p) = value.parse::<u16>() {
-                        h.port = p;
-                    }
-                }
-            }
-            "identityfile" if !in_wildcard => {
-                if let Some(ref mut h) = current {
-                    h.identity_file = Some(expand_tilde(value));
-                }
-            }
-            "identitiesonly" if !in_wildcard => {
-                if let Some(ref mut h) = current {
-                    if !identities_seen {
-                        identities_seen = true;
-                        match value.to_ascii_lowercase().as_str() {
-                            "yes" | "true" => h.identities_only = true,
-                            "no" | "false" => {}
-                            _ => tracing::warn!(host = %h.name, value, "IdentitiesOnly skipped"),
-                        }
-                    }
-                }
-            }
-            "proxyjump" if !in_wildcard => {
-                if let Some(ref mut h) = current {
-                    h.proxy_jump = Some(value.to_string());
-                }
-            }
-            "localforward" if !in_wildcard => {
-                if let Some(ref mut h) = current {
-                    match parse_local_forward(value) {
-                        Ok(forward) => h.local_forwards.push(forward),
-                        Err(e) => {
-                            tracing::warn!(host = %h.name, error = %e, "LocalForward skipped")
-                        }
-                    }
-                }
-            }
-            // Lending the agent is never read from outside a host's own block, but a
-            // `no` there still counts: which host it covers is not worked out here,
-            // so it covers every host after it. A socket path or `$VAR` names another
-            // agent, and lending the default one instead is not what was asked.
-            "forwardagent" => {
-                let answer = value.to_ascii_lowercase();
-                let off = matches!(answer.as_str(), "no" | "false");
-                match current {
-                    Some(ref mut h) if !agent_seen => {
-                        agent_seen = true;
-                        match answer.as_str() {
-                            "yes" | "true" => h.forward_agent = !*agent_barred,
-                            "no" | "false" => h.forward_agent = false,
-                            _ => tracing::warn!(host = %h.name, value, "ForwardAgent skipped"),
-                        }
-                    }
-                    None if off => *agent_barred = true,
-                    _ => {}
-                }
+                flush(&mut blocks, &mut current, &mut deferred);
+                let patterns = host_patterns(value);
+                current = Some(ConfigBlock {
+                    kind: BlockKind::Host { patterns },
+                    directives: Vec::new(),
+                });
             }
             // A Match block's directives apply by condition, not to the host
-            // above it; skip them like a wildcard block — a `LocalForward` there
-            // must not open a port for a host that never asked for it.
+            // above it; they are collected nowhere and skipped during
+            // resolution. A `ForwardAgent no` there still counts — see
+            // `agent_barred`.
             "match" => {
-                if let Some(h) = current.take() {
-                    hosts.push(h);
-                }
-                hosts.append(&mut deferred);
-                in_wildcard = true;
+                flush(&mut blocks, &mut current, &mut deferred);
+                current = None;
             }
-            // An Include may sit inside a Host block; the enclosing host keeps
-            // collecting directives after it.
+            // Lending the agent inside a Match block is never read from a host's
+            // own section, so a `no` there still counts: which host it covers is
+            // not worked out, and it covers every host after it. Everywhere else
+            // the directive is collected like any other and resolved in order.
+            "forwardagent" if current.is_none() => {
+                let off = matches!(value.to_ascii_lowercase().as_str(), "no" | "false");
+                if off {
+                    *agent_barred = true;
+                }
+            }
+            // An Include may sit inside a Host block; the enclosing block keeps
+            // collecting directives after it. The included blocks are deferred
+            // until the flush point, matching the order ssh reads them in.
             "include" => {
-                let sink = if current.is_some() {
-                    &mut deferred
-                } else {
-                    &mut hosts
-                };
                 for pattern in split_include_patterns(value) {
                     let Some(resolved) = resolve_include(&pattern, base) else {
                         tracing::warn!(pattern, "relative Include with no home directory");
@@ -231,7 +198,7 @@ fn parse_content(
                             continue; // already visited — break cycle
                         }
                         match std::fs::read_to_string(&path) {
-                            Ok(sub) => sink.extend(parse_content(
+                            Ok(sub) => deferred.extend(collect_blocks(
                                 &sub,
                                 base,
                                 depth + 1,
@@ -245,24 +212,186 @@ fn parse_content(
                     }
                 }
             }
-            _ => {} // Unknown directive — silently ignore.
+            // Every other keyword is collected verbatim into the current block;
+            // resolution decides what it means. Unknown keywords are ignored.
+            _ => {
+                if let Some(ref mut block) = current {
+                    block
+                        .directives
+                        .push((keyword.to_lowercase(), value.to_string()));
+                }
+            }
         }
     }
 
-    // Flush the last pending host, then anything its Include pulled in.
-    if let Some(h) = current.take() {
-        hosts.push(h);
-    }
-    hosts.append(&mut deferred);
+    // Flush the last pending block, then anything its Include pulled in.
+    flush(&mut blocks, &mut current, &mut deferred);
 
-    // Fallback: if HostName was never set, use the alias as the address.
-    for h in &mut hosts {
-        if h.hostname.is_empty() {
-            h.hostname = h.name.clone();
+    blocks
+}
+
+/// Pushes the current block, then anything an earlier Include deferred behind it.
+fn flush(
+    blocks: &mut Vec<ConfigBlock>,
+    current: &mut Option<ConfigBlock>,
+    deferred: &mut Vec<ConfigBlock>,
+) {
+    if let Some(block) = current.take() {
+        // An empty global section carries nothing; dropping it keeps the block
+        // list tidy. Any other block, even patternless (all-negation), stays.
+        if !(matches!(block.kind, BlockKind::Global) && block.directives.is_empty()) {
+            blocks.push(block);
+        }
+    }
+    blocks.append(deferred);
+}
+
+/// Splits a `Host` value into its patterns. A pattern starting with `!` is
+/// skipped: negations are out of scope for v1 (see the module docs).
+fn host_patterns(value: &str) -> Vec<String> {
+    value
+        .split_whitespace()
+        .filter_map(|p| {
+            if p.starts_with('!') {
+                tracing::warn!(pattern = %p, "negated Host pattern skipped");
+                None
+            } else {
+                Some(p.to_string())
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: resolve hosts against the collected blocks
+// ---------------------------------------------------------------------------
+
+/// Match options for host patterns: ssh(1) matches case-insensitively, and a
+/// leading `.` or `/` in an alias is literal.
+const PATTERN_OPTIONS: glob::MatchOptions = glob::MatchOptions {
+    case_sensitive: false,
+    require_literal_separator: false,
+    require_literal_leading_dot: false,
+};
+
+/// Whether a collected block contributes to the host entry called `alias`.
+fn block_applies(block: &ConfigBlock, alias: &str) -> bool {
+    match &block.kind {
+        BlockKind::Global => true,
+        BlockKind::Host { patterns } => patterns.iter().any(|p| pattern_matches(p, alias)),
+    }
+}
+
+/// One glob(7) pattern against one host alias, case-insensitively like ssh(1).
+/// A malformed pattern falls back to literal equality rather than crashing.
+fn pattern_matches(pattern: &str, alias: &str) -> bool {
+    match glob::Pattern::new(pattern) {
+        Ok(p) => p.matches_with(alias, PATTERN_OPTIONS),
+        Err(_) => {
+            tracing::warn!(pattern, "invalid Host pattern; matched literally");
+            pattern.eq_ignore_ascii_case(alias)
+        }
+    }
+}
+
+/// Builds the host entries: one per concrete pattern of every `Host` block,
+/// each resolved against all blocks in file order with first-obtained-wins
+/// semantics (`LocalForward` accumulating across matching blocks).
+fn resolve_hosts(blocks: &[ConfigBlock], agent_barred: bool) -> Vec<Host> {
+    let mut hosts: Vec<Host> = Vec::new();
+
+    for block in blocks {
+        let BlockKind::Host { patterns } = &block.kind else {
+            continue; // global sections and Match blocks emit no entries
+        };
+        for pattern in patterns {
+            if pattern.contains('*') || pattern.contains('?') {
+                continue; // a wildcard pattern is not an entry of its own
+            }
+            let mut host = Host {
+                name: pattern.clone(),
+                source: HostSource::SshConfig,
+                ..Host::default()
+            };
+            // Keywords whose first value wins; `localforward` accumulates and
+            // is not tracked here.
+            let mut applied: Vec<&str> = Vec::new();
+
+            for candidate in blocks {
+                if !block_applies(candidate, pattern) {
+                    continue;
+                }
+                for (keyword, value) in &candidate.directives {
+                    if keyword == "localforward" {
+                        // ssh appends forwards from every matching block.
+                        match parse_local_forward(value) {
+                            Ok(forward) => host.local_forwards.push(forward),
+                            Err(e) => tracing::warn!(
+                                host = %host.name,
+                                error = %e,
+                                "LocalForward skipped"
+                            ),
+                        }
+                        continue;
+                    }
+                    if applied.contains(&keyword.as_str()) {
+                        continue; // first-obtained-wins, as in ssh(1)
+                    }
+                    applied.push(keyword.as_str());
+                    apply_directive(&mut host, keyword, value, agent_barred);
+                }
+            }
+
+            // Fallback: if HostName was never set, use the alias as the address.
+            if host.hostname.is_empty() {
+                host.hostname = host.name.clone();
+            }
+            hosts.push(host);
         }
     }
 
     hosts
+}
+
+/// Applies one resolved directive to a host entry. First-obtained-wins is
+/// handled by the caller; invalid values are skipped with a warning.
+fn apply_directive(host: &mut Host, keyword: &str, value: &str, agent_barred: bool) {
+    match keyword {
+        "hostname" => host.hostname = value.to_string(),
+        "user" => host.user = value.to_string(),
+        "port" => {
+            if let Ok(p) = value.parse::<u16>() {
+                host.port = p;
+            }
+        }
+        "identityfile" => host.identity_file = Some(expand_tilde(value)),
+        "identitiesonly" => match value.to_ascii_lowercase().as_str() {
+            "yes" | "true" => host.identities_only = true,
+            "no" | "false" => {}
+            _ => tracing::warn!(host = %host.name, value, "IdentitiesOnly skipped"),
+        },
+        "proxyjump" => host.proxy_jump = Some(value.to_string()),
+        // The command a terminal runs instead of the shell. The value is kept
+        // verbatim — inner spaces are part of it — and `none` clears it; like
+        // every other directive here, the first one obtained wins.
+        "remotecommand" => host.remote_command = (value != "none").then(|| value.to_string()),
+        // Whether the session gets a PTY (`ssh -t` semantics). `force` is the
+        // spelling that keeps the TTY even without a command; first-wins.
+        "requesttty" => match value.to_ascii_lowercase().as_str() {
+            "yes" | "force" => host.force_tty = true,
+            "no" => {}
+            _ => tracing::warn!(host = %host.name, value, "RequestTTY skipped"),
+        },
+        // ForwardAgent is first-wins too: a later `yes` must not turn on what an
+        // earlier `no` kept off. A `no` from a Match block (`agent_barred`) still
+        // keeps the agent home even where this directive says `yes`.
+        "forwardagent" => match value.to_ascii_lowercase().as_str() {
+            "yes" | "true" => host.forward_agent = !agent_barred,
+            "no" | "false" => host.forward_agent = false,
+            _ => tracing::warn!(host = %host.name, value, "ForwardAgent skipped"),
+        },
+        _ => {} // Unknown directive — silently ignore.
+    }
 }
 
 /// Parses a `LocalForward` value: `[bind_address:]port host:hostport`, the two
@@ -465,7 +594,7 @@ Host db
     }
 
     #[test]
-    fn test_wildcard_host_ignored() {
+    fn test_wildcard_host_applies_to_concrete_host() {
         let cfg = "\
 Host *
     User ubuntu
@@ -475,11 +604,105 @@ Host realhost
     HostName 10.0.0.1
 ";
         let hosts = parse_ssh_config(cfg);
-        // Only the non-wildcard host should be imported.
+        // Only the concrete host is an entry; the wildcard contributes to it.
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].name, "realhost");
-        // The wildcard User should NOT leak into realhost.
-        // (We don't apply wildcard defaults — per plan, just skip them.)
+        assert_eq!(hosts[0].user, "ubuntu");
+    }
+
+    #[test]
+    fn test_wildcard_before_concrete_wins_after_loses() {
+        // First-obtained-wins, exactly like ssh(1): a `Host *` block ahead of
+        // the concrete host shadows its User; one behind it does not.
+        let wins = "\
+Host *
+    User star
+Host web
+    User webuser
+";
+        let hosts = parse_ssh_config(wins);
+        assert_eq!(hosts[0].user, "star", "wildcard ahead should win");
+
+        let loses = "\
+Host web
+    User webuser
+Host *
+    User star
+";
+        let hosts = parse_ssh_config(loses);
+        assert_eq!(hosts[0].user, "webuser", "wildcard behind should lose");
+    }
+
+    #[test]
+    fn test_wildcard_pattern_matching_is_selective_and_case_insensitive() {
+        let cfg = "\
+Host *.internal
+    User internal-user
+
+Host web
+    HostName 10.0.0.1
+
+Host DB.INTERNAL
+    HostName 10.0.0.2
+";
+        let hosts = parse_ssh_config(cfg);
+        let web = hosts.iter().find(|h| h.name == "web").unwrap();
+        let db = hosts.iter().find(|h| h.name == "DB.INTERNAL").unwrap();
+        assert_ne!(web.user, "internal-user", "pattern does not match 'web'");
+        assert_eq!(db.user, "internal-user", "matching is case-insensitive");
+    }
+
+    #[test]
+    fn test_multi_pattern_host_block() {
+        let cfg = "\
+Host a b c
+    User multi
+";
+        let hosts = parse_ssh_config(cfg);
+        let names: Vec<&str> = hosts.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(hosts.iter().all(|h| h.user == "multi"));
+    }
+
+    #[test]
+    fn test_global_section_applies_to_every_host() {
+        let cfg = "\
+User globaluser
+Port 2200
+
+Host one
+    HostName 10.0.0.1
+
+Host two
+    HostName 10.0.0.2
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts.len(), 2);
+        assert!(hosts.iter().all(|h| h.user == "globaluser"));
+        assert!(hosts.iter().all(|h| h.port == 2200));
+    }
+
+    #[test]
+    fn test_negated_pattern_skipped_not_crashing() {
+        // `!negation` is out of scope: the pattern is dropped, so a block made
+        // only of negations matches nothing and emits no entry.
+        let cfg = "\
+Host !secret
+    User nope
+
+Host web
+    HostName 10.0.0.1
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].name, "web");
+        assert_ne!(hosts[0].user, "nope");
+
+        // A mixed line keeps its usable patterns.
+        let cfg = "Host web !ftp\n    User mixed\n";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].user, "mixed");
     }
 
     #[test]
@@ -607,7 +830,7 @@ Host api
     }
 
     #[test]
-    fn test_wildcard_local_forward_ignored() {
+    fn test_wildcard_local_forward_applies() {
         let cfg = "\
 Host *
     LocalForward 8080 localhost:80
@@ -616,7 +839,28 @@ Host web
     HostName 10.0.0.1
 ";
         let hosts = parse_ssh_config(cfg);
-        assert!(hosts[0].local_forwards.is_empty());
+        assert_eq!(hosts[0].local_forwards.len(), 1);
+        assert_eq!(hosts[0].local_forwards[0].to_string(), "8080:localhost:80");
+    }
+
+    #[test]
+    fn test_local_forward_accumulates_across_matching_blocks() {
+        // ssh appends forwards from every matching block; neither one wins.
+        let cfg = "\
+Host *
+    LocalForward 8080 localhost:80
+
+Host web
+    HostName 10.0.0.1
+    LocalForward 9090 localhost:90
+";
+        let hosts = parse_ssh_config(cfg);
+        let specs: Vec<String> = hosts[0]
+            .local_forwards
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(specs, ["8080:localhost:80", "9090:localhost:90"]);
     }
 
     #[test]
@@ -670,7 +914,9 @@ Host web
 ";
         let hosts = parse_ssh_config(cfg);
         let only: Vec<bool> = hosts.iter().map(|h| h.identities_only).collect();
-        assert_eq!(only, [true, false, false]);
+        // app01 and db take their own first value; the `Host *` block ahead of
+        // `web` now applies like it does in ssh(1), so web gets `yes` too.
+        assert_eq!(only, [true, false, true]);
     }
 
     #[test]
@@ -688,7 +934,7 @@ Host b
     }
 
     #[test]
-    fn test_wildcard_forward_agent_ignored() {
+    fn test_wildcard_forward_agent_applies() {
         let cfg = "\
 Host *
     ForwardAgent yes
@@ -697,18 +943,18 @@ Host web
     HostName 10.0.0.1
 ";
         let hosts = parse_ssh_config(cfg);
-        assert!(!hosts[0].forward_agent);
+        assert!(hosts[0].forward_agent, "the wildcard block now applies");
     }
 
     #[test]
     fn test_an_earlier_general_no_keeps_the_agent_home() {
         // ssh(1) takes the first value that applies, so a `no` in the global
-        // section, a wildcard block or a Match block ahead of a host wins over
-        // the host's own `yes`.
+        // section, a matching wildcard block or a Match block ahead of a host
+        // wins over the host's own `yes`. (A non-matching wildcard pattern no
+        // longer does — see test_wildcard_pattern_matching_is_selective….)
         for general in [
             "ForwardAgent no\n",
             "Host *\n    ForwardAgent no\n",
-            "Host *.internal\n    ForwardAgent no\n",
             "Match all\n    ForwardAgent no\n",
         ] {
             let cfg = format!("{general}Host web\n    ForwardAgent yes\n");
@@ -738,5 +984,101 @@ Host *
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].hostname, "10.0.0.1");
         assert_eq!(hosts[0].user, "admin");
+    }
+
+    #[test]
+    fn test_request_tty() {
+        let cfg = "\
+Host kiosk
+    RequestTTY yes
+Host forced
+    RequestTty force
+Host plain
+    RequestTTY no
+Host silent
+    HostName 10.0.0.1
+";
+        let hosts = parse_ssh_config(cfg);
+        let forced: Vec<bool> = hosts.iter().map(|h| h.force_tty).collect();
+        assert_eq!(forced, [true, true, false, false]);
+    }
+
+    #[test]
+    fn test_request_tty_first_value_wins() {
+        let cfg = "\
+Host a
+    RequestTTY yes
+    RequestTTY no
+Host b
+    RequestTTY no
+    RequestTTY yes
+";
+        let hosts = parse_ssh_config(cfg);
+        assert!(hosts[0].force_tty, "a later 'no' overrode an earlier 'yes'");
+        assert!(!hosts[1].force_tty, "the next block starts afresh");
+    }
+
+    #[test]
+    fn test_request_tty_unknown_value_left_off() {
+        let cfg = "Host a\n    RequestTTY perhaps\n";
+        let hosts = parse_ssh_config(cfg);
+        assert!(!hosts[0].force_tty);
+    }
+
+    #[test]
+    fn test_remote_command_kept_verbatim() {
+        // Inner spaces belong to the command; only the surrounding whitespace the
+        // line splitter trims is dropped.
+        let cfg = "\
+Host kiosk
+    RemoteCommand /bin/sh -l
+    HostName 10.0.0.1
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].remote_command.as_deref(), Some("/bin/sh -l"));
+    }
+
+    #[test]
+    fn test_remote_command_none_clears() {
+        let cfg = "Host a\n    RemoteCommand none\n";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].remote_command, None);
+    }
+
+    #[test]
+    fn test_remote_command_first_value_wins() {
+        // ssh(1) takes the first value: a later command must not replace `none`,
+        // and each block starts afresh.
+        let cfg = "\
+Host a
+    RemoteCommand none
+    RemoteCommand top
+Host b
+    RemoteCommand htop
+    RemoteCommand top
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(
+            hosts[0].remote_command, None,
+            "a later command overrode 'none'"
+        );
+        assert_eq!(hosts[1].remote_command.as_deref(), Some("htop"));
+    }
+
+    #[test]
+    fn test_remote_command_and_tty_apply_from_wildcard_block() {
+        // Issue #98 / #163 tie-in: a `Host *` block ahead of the concrete host
+        // now supplies RemoteCommand and RequestTTY like ssh(1) does.
+        let cfg = "\
+Host *
+    RemoteCommand top
+    RequestTTY yes
+
+Host web
+    HostName 10.0.0.1
+";
+        let hosts = parse_ssh_config(cfg);
+        assert_eq!(hosts[0].remote_command.as_deref(), Some("top"));
+        assert!(hosts[0].force_tty);
     }
 }

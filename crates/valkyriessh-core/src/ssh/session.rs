@@ -1397,7 +1397,7 @@ where
     let mut fresh = if method == Some(Method::Password) {
         fresh
     } else {
-        match kbd_login(fresh, &host.user, password).await {
+        match kbd_login(fresh, host, password).await {
             (Some(conn), Kbd::Accepted) => {
                 password::learn(key, Method::KeyboardInteractive);
                 return Offer::There(conn.handle);
@@ -1409,11 +1409,11 @@ where
             }
             // The password method already turned this password down.
             (_, Kbd::Broken) if tried_password => return Offer::Rejected,
-            // A second factor is a dead end whatever the password: say so.
+            // The challenge went unanswered or was refused (#47): say so.
             (_, Kbd::WantsCode) => {
                 return Offer::Unavailable(
                     Refused(format!(
-                        "SSH login to {} asks for a verification code, which OmnySSH cannot answer",
+                        "SSH login to {} asks for a verification code, which OmnySSH could not get through",
                         host.name
                     ))
                     .into(),
@@ -2013,6 +2013,12 @@ const KBD_ROUNDS: usize = 4;
 /// PAM stall for a few seconds.
 const KBD_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long a round whose answer was a challenge (#47) may take: verifying a
+/// one-time code — a Duo push, an SMS relay — can take tens of seconds where a
+/// wrong password only stalls PAM. Kept under sshd's outer `ChallengeResponseTimeout`
+/// (120 s), which bounds the exchange server-side.
+const KBD_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// How a keyboard-interactive login went.
 enum Kbd {
     Accepted,
@@ -2021,7 +2027,9 @@ enum Kbd {
     /// The server does not do keyboard-interactive, or not in a way the
     /// password can answer.
     NotOffered,
-    /// The server asked for a one-time code, not a password.
+    /// The server asked for a one-time code or another challenge (#47), which
+    /// went unanswered — no frontend to ask, the user cancelled — or was turned
+    /// down after being shown.
     WantsCode,
     /// No clean end (timeout, the session died): the connection is not reused.
     Broken,
@@ -2030,12 +2038,14 @@ enum Kbd {
 /// Keyboard-interactive login answering the password prompt with `password`,
 /// on a connection where it is the first method. Runs in a task that owns the
 /// connection, so a caller that gives up only detaches. Hands the connection
-/// back unless it broke.
-async fn kbd_login(conn: Dialed, user: &str, password: &str) -> (Option<Dialed>, Kbd) {
-    let (user, password) = (user.to_string(), password.to_string());
+/// back unless it broke. `host` names the server for challenge prompts (#47).
+async fn kbd_login(conn: Dialed, host: &Host, password: &str) -> (Option<Dialed>, Kbd) {
+    let host_name = host.name.clone();
+    let login = format!("{}@{}", host.user, host.hostname);
+    let (user, password) = (host.user.clone(), password.to_string());
     tokio::spawn(async move {
         let mut conn = conn;
-        match kbd_exchange(&mut conn, &user, &password).await {
+        match kbd_exchange(&mut conn, &host_name, &login, &user, &password).await {
             Kbd::Broken => {
                 release(conn.handle).await;
                 (None, Kbd::Broken)
@@ -2047,7 +2057,13 @@ async fn kbd_login(conn: Dialed, user: &str, password: &str) -> (Option<Dialed>,
     .unwrap_or((None, Kbd::Broken))
 }
 
-async fn kbd_exchange(conn: &mut Dialed, user: &str, password: &str) -> Kbd {
+async fn kbd_exchange(
+    conn: &mut Dialed,
+    host_name: &str,
+    login: &str,
+    user: &str,
+    password: &str,
+) -> Kbd {
     use russh::client::KeyboardInteractiveAuthResponse as Reply;
 
     let Dialed { handle, link, .. } = conn;
@@ -2071,14 +2087,32 @@ async fn kbd_exchange(conn: &mut Dialed, user: &str, password: &str) -> Kbd {
         };
         // Always answered: russh waits for the answer and swallows everything
         // else meanwhile. Past the round cap, no answers at all, which makes the
-        // server give up.
+        // server give up. A challenge (#47) goes to the user with the server's
+        // own text; that round gets a longer wait, since verifying a one-time
+        // code can take tens of seconds where a wrong password only stalls PAM.
+        let mut challenge = false;
         let answers = if round < KBD_ROUNDS {
-            kbd_answers(&prompts, &mut password, &mut wants_code)
+            match challenge_round(&prompts, host_name, login).await {
+                Challenge::Answered(answer) => {
+                    // A refusal after a challenge shown is about the code, not
+                    // the password: report it as such.
+                    wants_code = true;
+                    challenge = true;
+                    vec![answer]
+                }
+                Challenge::None => kbd_answers(&prompts, &mut password, &mut wants_code),
+            }
         } else {
             Vec::new()
         };
-        reply = kbd_wait(
+        let limit = if challenge {
+            KBD_CHALLENGE_TIMEOUT
+        } else {
+            KBD_TIMEOUT
+        };
+        reply = kbd_wait_for(
             &mut link.ended,
+            limit,
             handle.authenticate_keyboard_interactive_respond(answers),
         )
         .await;
@@ -2092,8 +2126,18 @@ async fn kbd_wait<T>(
     ended: &mut watch::Receiver<()>,
     step: impl Future<Output = Result<T, russh::Error>>,
 ) -> Option<Result<T, russh::Error>> {
+    kbd_wait_for(ended, KBD_TIMEOUT, step).await
+}
+
+/// A keyboard-interactive step, given up after `limit` or as soon as the session
+/// ends.
+async fn kbd_wait_for<T>(
+    ended: &mut watch::Receiver<()>,
+    limit: Duration,
+    step: impl Future<Output = Result<T, russh::Error>>,
+) -> Option<Result<T, russh::Error>> {
     tokio::select! {
-        reply = time::timeout(KBD_TIMEOUT, step) => reply.ok(),
+        reply = time::timeout(limit, step) => reply.ok(),
         _ = ended.changed() => None,
     }
 }
@@ -2148,6 +2192,34 @@ fn asks_for_code(prompt: &str) -> bool {
                 "code" | "token" | "otp" | "passcode" | "2fa" | "yubikey" | "duo" | "pin"
             ) || word.starts_with("verif")
         })
+}
+
+/// How a keyboard-interactive challenge round (#47) went.
+enum Challenge {
+    /// The user answered; send this to the server.
+    Answered(String),
+    /// Nothing to ask, or the answer was cancelled: fall back to turning the
+    /// challenge down as before.
+    None,
+}
+
+/// A round whose only prompt classifies as a code/challenge (#47) is asked of
+/// the user with the server's own text, verbatim; whatever else (a password
+/// prompt, several fields) is left to [`kbd_answers`].
+async fn challenge_round(
+    prompts: &[russh::client::Prompt],
+    host_name: &str,
+    login: &str,
+) -> Challenge {
+    match prompts {
+        [only] if asks_for_code(&only.prompt) => {
+            match password::ask_challenge(host_name, login, &only.prompt, only.echo).await {
+                Ok(answer) => Challenge::Answered(answer),
+                Err(_) => Challenge::None,
+            }
+        }
+        _ => Challenge::None,
+    }
 }
 
 // ---------------------------------------------------------------------------

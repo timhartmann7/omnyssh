@@ -10,8 +10,8 @@ use ratatui::{
 
 use crate::app::{
     FormField, HostForm, PassphrasePrompt, PasswordPrompt, SnippetForm, SnippetResultEntry,
-    UpdateButton, UpdatePopup, UpdatePopupPhase, FORM_FIELD_LABELS, SNIPPET_FORM_FIELD_LABELS,
-    UPDATE_BUTTONS,
+    UpdateButton, UpdatePopup, UpdatePopupPhase, FORM_FIELD_LABELS, PASSWORD_FIELD_INDEX,
+    SNIPPET_FORM_FIELD_LABELS, UPDATE_BUTTONS,
 };
 use crate::ui::theme::Theme;
 use valkyriessh_core::ssh::client::Host;
@@ -430,7 +430,16 @@ pub fn render_host_form(frame: &mut Frame, form: &HostForm, title: &str, theme: 
             normal_style
         };
 
-        let display = if is_focused {
+        // The password field never shows its value — stars only, like the other
+        // secret inputs; the value still round-trips through the form.
+        let display = if i == PASSWORD_FIELD_INDEX {
+            let stars = "*".repeat(field.value.chars().count());
+            if is_focused {
+                format!("  {}| ", stars)
+            } else {
+                format!("  {} ", stars)
+            }
+        } else if is_focused {
             // Show cursor as a blinking block by inserting '|' at cursor pos.
             let (before, after) = field.value.split_at(field.cursor.min(field.value.len()));
             format!("  {}|{} ", before, after)
@@ -1079,7 +1088,40 @@ pub fn render_passphrase_prompt(frame: &mut Frame, prompt: &PassphrasePrompt, th
     );
 }
 
-/// Renders the prompt for a login password a connection waits on.
+/// Renders the credential-vault master-password popup (unlock or create).
+pub fn render_vault_prompt(frame: &mut Frame, prompt: &crate::app::VaultPrompt, theme: &Theme) {
+    let detail = prompt.path.to_string_lossy();
+    let (title, label, action) = match prompt.phase {
+        crate::app::VaultPromptPhase::Unlock => (
+            " Unlock Credential Vault ",
+            "  Master password:",
+            ":unlock  ",
+        ),
+        crate::app::VaultPromptPhase::CreateEnter => (
+            " Create Credential Vault ",
+            "  Choose a master password (encrypted on disk, never shown):",
+            ":next  ",
+        ),
+        crate::app::VaultPromptPhase::CreateConfirm => (
+            " Create Credential Vault ",
+            "  Confirm master password:",
+            ":create  ",
+        ),
+    };
+    render_secret_prompt(
+        frame,
+        theme,
+        SecretPrompt {
+            title: String::from(title),
+            detail: detail.as_ref(),
+            label,
+            input: masked(&prompt.field),
+            error: None,
+            action,
+        },
+    );
+}
+
 /// Modal confirmation for an unknown SSH host key (before authentication).
 pub fn render_host_key_prompt(
     frame: &mut Frame,
@@ -1149,6 +1191,7 @@ pub fn render_host_key_prompt(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Renders the prompt for a login password a connection waits on.
 pub fn render_password_prompt(frame: &mut Frame, prompt: &PasswordPrompt, theme: &Theme) {
     render_secret_prompt(
         frame,

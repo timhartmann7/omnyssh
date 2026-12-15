@@ -16,7 +16,7 @@ mod menu;
 mod state;
 mod tray;
 
-use commands::auth::{answer_host_key, answer_password, unlock_identity};
+use commands::auth::{answer_host_key, answer_kbd_challenge, answer_password, unlock_identity};
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
 use commands::hosts::{delete_host, list_hosts, refresh_metrics, reload_hosts, save_host};
 use commands::keysetup::start_key_setup;
@@ -43,6 +43,7 @@ use commands::update::{
     check_update, install_update, load_general_config, load_update_config, save_general_config,
     save_update_config,
 };
+use commands::vault::{vault_create, vault_decline, vault_lock, vault_state, vault_unlock};
 
 use state::GuiState;
 use tauri::webview::PageLoadEvent;
@@ -160,6 +161,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             refresh_metrics,
             unlock_identity,
             answer_password,
+            answer_kbd_challenge,
             answer_host_key,
             set_tray_behavior,
             check_update,
@@ -175,6 +177,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             systemd_unit_action,
             fetch_systemd_journal,
             sftp_plan_sync,
+            vault_state,
+            vault_unlock,
+            vault_create,
+            vault_lock,
+            vault_decline,
         ])
         .events(collect_events![
             events::HostsLoaded,
@@ -201,6 +208,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::UpdateAvailable,
             events::KeyPassphraseRequired,
             events::PasswordRequired,
+            events::KbdChallengeRequired,
             events::HostKeyVerificationRequired,
             events::Error
         ])
@@ -386,6 +394,8 @@ fn main() {
 
             let (engine_tx, engine_rx) = tokio::sync::mpsc::channel::<CoreEvent>(256);
             valkyriessh_core::ssh::host_key::register_prompter(engine_tx.clone());
+            // Keyboard-interactive challenges (#47) ride the same engine channel.
+            valkyriessh_core::ssh::password::register_challenge_prompter(engine_tx.clone());
             // The additive PTY raw-byte tap (§3.6): the manager mirrors each session's
             // bytes into `raw_tx`; a forwarder demuxes them into per-tab channels.
             let (raw_tx, raw_rx) = tokio::sync::mpsc::channel::<(SessionId, Vec<u8>)>(256);

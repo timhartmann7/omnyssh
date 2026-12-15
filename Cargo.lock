@@ -7263,14 +7263,17 @@ name = "valkyriessh-core"
 version = "2.6.2"
 dependencies = [
  "anyhow",
+ "argon2",
  "async-recursion",
  "async-trait",
  "chrono",
  "dirs 5.0.1",
  "flate2",
+ "getrandom 0.3.4",
  "glob",
  "libc",
  "reqwest 0.12.28",
+ "ring",
  "russh",
  "russh-sftp",
  "self-replace",

@@ -427,6 +427,15 @@ export async function answerPassword(
   if (res.status === "error") throw new Error(res.error.message);
 }
 
+/** Answer a keyboard-interactive challenge (#47); `null` cancels the login. */
+export async function answerKbdChallenge(
+  requestId: number,
+  answer: string | null,
+): Promise<void> {
+  const res = await commands.answerKbdChallenge(requestId, answer);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
 export type HostKeyDecision = "trust_save" | "trust_once" | "reject";
 
 /** Answer an unknown SSH host-key verification prompt. */
@@ -530,8 +539,54 @@ export async function sftpPlanSync(
     localRoot,
     remoteRoot,
     localFiles,
-    remoteFiles,
+    remoteFiles
   );
   if (res.status === "error") throw new Error(res.error.message);
   return res.data;
+}
+
+/**
+ * Credential vault (issue #100): host passwords live in an encrypted store on disk,
+ * guarded by a master password. The five commands are not yet in the generated
+ * bindings (tauri-specta), so they invoke directly — same as
+ * `localPrepareExternalEdit` above; once the bindings regenerate these move onto
+ * the `commands` import and this layer thins out to match its neighbours.
+ */
+export interface VaultState {
+  exists: boolean;
+  unlocked: boolean;
+}
+
+/** Backend rejects vault commands with a plain string message; normalize to Error. */
+async function vaultInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (e) {
+    throw new Error(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Whether a vault exists and is unlocked in this session. */
+export async function vaultState(): Promise<VaultState> {
+  return vaultInvoke<VaultState>("vault_state");
+}
+
+/** Unlock the vault with `master`; rejects with the backend's message on a wrong one. */
+export async function vaultUnlock(master: string): Promise<VaultState> {
+  return vaultInvoke<VaultState>("vault_unlock", { master });
+}
+
+/** Create the vault; the backend rejects a master shorter than 8 characters. */
+export async function vaultCreate(master: string): Promise<VaultState> {
+  return vaultInvoke<VaultState>("vault_create", { master });
+}
+
+/** Lock the vault again, dropping the in-memory master secret. */
+export async function vaultLock(): Promise<VaultState> {
+  return vaultInvoke<VaultState>("vault_lock");
+}
+
+/** Record that the user declined the prompt; no state change beyond that record. */
+export async function vaultDecline(): Promise<void> {
+  await vaultInvoke<void>("vault_decline");
 }

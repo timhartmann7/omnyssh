@@ -36,6 +36,9 @@ export interface HostFormFields {
   forwards: ForwardRow[];
   tunnelAutostart: boolean;
   forwardAgent: boolean;
+  /** Command terminals run instead of a login shell; blank means none (issue #163). */
+  remoteCommand: string;
+  forceTty: boolean;
   environment: HostEnvironmentDto;
   readOnly: boolean;
   defaultTmuxSession: string;
@@ -58,6 +61,8 @@ export function emptyForm(): HostFormFields {
     forwards: [],
     tunnelAutostart: false,
     forwardAgent: false,
+    remoteCommand: '',
+    forceTty: false,
     environment: 'standard',
     readOnly: false,
     defaultTmuxSession: ''
@@ -97,6 +102,8 @@ export function formFromHost(h: HostDto): HostFormFields {
     forwards: h.localForwards.map(rowFromForward),
     tunnelAutostart: h.tunnelAutostart,
     forwardAgent: h.forwardAgent,
+    remoteCommand: h.remoteCommand ?? '',
+    forceTty: h.forceTty ?? false,
     environment: h.environment ?? 'standard',
     readOnly: h.readOnly ?? false,
     defaultTmuxSession: h.defaultTmuxSession ?? ''
@@ -236,6 +243,8 @@ export function formToInput(f: HostFormFields): HostFormResult {
       // The switch hides with the last row; a flag nobody can see must not linger.
       tunnelAutostart: f.tunnelAutostart && localForwards.length > 0,
       forwardAgent: f.forwardAgent,
+      remoteCommand: f.remoteCommand.trim() || undefined,
+      forceTty: f.forceTty,
       environment: f.environment,
       readOnly: f.readOnly,
       defaultTmuxSession

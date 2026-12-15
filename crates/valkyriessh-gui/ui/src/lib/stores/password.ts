@@ -1,10 +1,17 @@
 import { derived, writable } from 'svelte/store';
-import type { PasswordRequired } from '#lib/bindings';
+import type { KbdChallengeRequired, PasswordRequired } from '#lib/bindings';
 import { displayHostname } from './streamer';
 
-// Logins waiting for a password, oldest first. The dialog shows the first; each
-// request is its own connection, so none is folded into another.
-export const passwordQueue = writable<PasswordRequired[]>([]);
+// Logins waiting for something typed at the dialog — a password, or a
+// keyboard-interactive challenge such as a one-time code (#47) — oldest first.
+// The dialog shows the first; each request is its own connection, so none is
+// folded into another. A server may ask several challenges in a row; each
+// arrives as its own entry and is answered in turn.
+export type LoginPrompt =
+  | ({ kind: 'password' } & PasswordRequired)
+  | ({ kind: 'challenge' } & KbdChallengeRequired);
+
+export const passwordQueue = writable<LoginPrompt[]>([]);
 
 export const passwordPrompt = derived(passwordQueue, (queue) => queue[0] ?? null);
 

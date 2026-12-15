@@ -109,6 +109,12 @@ pub struct HostDto {
     pub local_forwards: Vec<LocalForwardDto>,
     pub tunnel_autostart: bool,
     pub forward_agent: bool,
+    /// Command a terminal runs instead of a login shell (issue #163); `None` means a plain shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_command: Option<String>,
+    /// Allocate a pseudo-terminal even when running `remote_command` (issue #163).
+    #[serde(default)]
+    pub force_tty: bool,
     #[serde(default)]
     pub environment: HostEnvironmentDto,
     #[serde(default)]
@@ -173,6 +179,12 @@ pub struct HostInputDto {
     pub local_forwards: Vec<LocalForwardDto>,
     pub tunnel_autostart: bool,
     pub forward_agent: bool,
+    /// Issue #163: run this command instead of a login shell; blank collapses to `None`.
+    #[serde(default)]
+    pub remote_command: Option<String>,
+    /// Issue #163: force a pseudo-terminal for the remote command.
+    #[serde(default)]
+    pub force_tty: bool,
     #[serde(default)]
     pub environment: Option<HostEnvironmentDto>,
     #[serde(default)]
@@ -413,6 +425,8 @@ impl From<&Host> for HostDto {
             local_forwards: host.local_forwards.iter().map(Into::into).collect(),
             tunnel_autostart: host.tunnel_autostart,
             forward_agent: host.forward_agent,
+            remote_command: host.remote_command.clone(),
+            force_tty: host.force_tty,
             environment: host.environment.into(),
             read_only: host.read_only,
             default_tmux_session: host.default_tmux_session.clone(),
@@ -506,6 +520,8 @@ impl From<HostInputDto> for Host {
             local_forwards: dto.local_forwards.into_iter().map(Into::into).collect(),
             tunnel_autostart: dto.tunnel_autostart,
             forward_agent: dto.forward_agent,
+            remote_command: non_empty(dto.remote_command),
+            force_tty: dto.force_tty,
             environment: dto.environment.map(Into::into).unwrap_or_default(),
             read_only: dto.read_only.unwrap_or(false),
             default_tmux_session: non_empty(dto.default_tmux_session),
@@ -837,6 +853,8 @@ mod tests {
             local_forwards: vec![],
             tunnel_autostart: false,
             forward_agent: false,
+            remote_command: None,
+            force_tty: false,
             environment: None,
             read_only: None,
             default_tmux_session: None,
@@ -864,6 +882,21 @@ mod tests {
         assert!(host.original_ssh_host.is_none());
         assert!(host.key_setup_date.is_none());
         assert!(host.password_auth_disabled.is_none());
+    }
+
+    #[test]
+    fn remote_command_and_force_tty_cross_both_ways() {
+        // Issue #163: the form's remote-command / force-TTY pair must survive the
+        // round trip into the backend host and back out to the webview.
+        let mut input = full_input();
+        input.remote_command = Some("/usr/bin/htop".to_string());
+        input.force_tty = true;
+        let host = Host::from(input);
+        assert_eq!(host.remote_command.as_deref(), Some("/usr/bin/htop"));
+        assert!(host.force_tty);
+        let dto = HostDto::from(&host);
+        assert_eq!(dto.remote_command.as_deref(), Some("/usr/bin/htop"));
+        assert!(dto.force_tty);
     }
 
     #[test]
@@ -896,6 +929,8 @@ mod tests {
             local_forwards: vec![],
             tunnel_autostart: false,
             forward_agent: false,
+            remote_command: Some(String::new()),
+            force_tty: false,
             environment: None,
             read_only: None,
             default_tmux_session: None,
@@ -904,6 +939,7 @@ mod tests {
         assert!(host.password.is_none());
         assert!(host.proxy_jump.is_none());
         assert!(host.notes.is_none());
+        assert!(host.remote_command.is_none());
         assert!(!HostDto::from(&host).has_key);
     }
 

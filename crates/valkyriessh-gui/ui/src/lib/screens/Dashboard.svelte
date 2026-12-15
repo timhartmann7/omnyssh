@@ -33,6 +33,7 @@
     reloadHosts,
     startKeySetup,
     refreshMetrics,
+    vaultState,
     tunnelStart,
     tunnelStop
   } from '#lib/ipc/commands';
@@ -48,6 +49,7 @@
   import MetricHistoryModal from './MetricHistoryModal.svelte';
   import ContainerManagerModal from './ContainerManagerModal.svelte';
   import SystemdManagerModal from './SystemdManagerModal.svelte';
+  import VaultPrompt from './VaultPrompt.svelte';
   import type { Status } from '#lib/theme';
   import {
     metricThresholds,
@@ -154,6 +156,34 @@
     const rank = new Map(frozen.map((host, i) => [host, i]));
     const at = (c: ServerCard): number => rank.get(c.host) ?? rank.size;
     return [...cards].sort((a, b) => at(a) - at(b));
+  }
+
+  // Credential vault (issue 100): once per dashboard mount the backend says whether
+  // a vault exists and is unlocked. A locked vault asks to unlock; a missing one
+  // offers creation. Unlocked — or a probe that cannot run — shows nothing.
+  let vaultPrompt = $state<'unlock' | 'create' | null>(null);
+  $effect(() => {
+    void (async () => {
+      try {
+        const state = await vaultState();
+        if (!state.exists) vaultPrompt = 'create';
+        else if (!state.unlocked) vaultPrompt = 'unlock';
+      } catch {
+        // A failed probe is not worth a toast: the dashboard works without the prompt.
+      }
+    })();
+  });
+
+  /** After unlock/create succeeds: close, then refresh hosts through the usual path. */
+  async function vaultSettled(): Promise<void> {
+    vaultPrompt = null;
+    try {
+      // Same refresh the editor uses after saving: the backend re-caches and
+      // broadcasts `hosts-loaded`, which repopulates the store.
+      await reloadHosts();
+    } catch (err) {
+      lastError.set(err instanceof Error ? err.message : String(err));
+    }
   }
 
   // View options popover. Focus moves in on open and back to the trigger on Escape or a
@@ -1177,4 +1207,12 @@
       </div>
     </div>
   </Modal>
+{/if}
+
+{#if vaultPrompt}
+  <VaultPrompt
+    mode={vaultPrompt}
+    onSuccess={() => void vaultSettled()}
+    onCancel={() => (vaultPrompt = null)}
+  />
 {/if}

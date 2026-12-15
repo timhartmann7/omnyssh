@@ -30,7 +30,13 @@ pub const FORM_FIELD_LABELS: &[&str] = &[
     // Kept so a hosts.toml shared with another machine round-trips it.
     #[cfg(not(unix))]
     "Forward SSH agent (y/n, not on Windows yet)",
+    "Remote command (optional)",
+    "Force TTY (y/n)",
 ];
+
+/// Index of the password field in [`FORM_FIELD_LABELS`]. Its value still
+/// round-trips through the form, but it is rendered as stars everywhere.
+pub const PASSWORD_FIELD_INDEX: usize = 5;
 
 /// Whether an edit changed anything a running poller reads. Everything else on
 /// the form — tags, notes — is display-only, and restarting the pool for it drops
@@ -199,6 +205,8 @@ impl HostForm {
         form.fields[9] = FormField::with_value(forwards_value(host));
         form.fields[10] = FormField::with_value(yes_no_value(host.tunnel_autostart));
         form.fields[11] = FormField::with_value(yes_no_value(host.forward_agent));
+        form.fields[12] = FormField::with_value(host.remote_command.as_deref().unwrap_or(""));
+        form.fields[13] = FormField::with_value(yes_no_value(host.force_tty));
         form
     }
 
@@ -275,6 +283,15 @@ impl HostForm {
         let local_forwards = parse_forwards(&self.fields[9].value)?;
         let tunnel_autostart = parse_yes_no("Start tunnel on launch", &self.fields[10].value)?;
         let forward_agent = parse_yes_no("Forward SSH agent", &self.fields[11].value)?;
+        let remote_command = {
+            let v = self.fields[12].value.trim();
+            if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            }
+        };
+        let force_tty = parse_yes_no("Force TTY", &self.fields[13].value)?;
 
         Ok(Host {
             name,
@@ -297,6 +314,8 @@ impl HostForm {
             local_forwards,
             tunnel_autostart,
             forward_agent,
+            remote_command,
+            force_tty,
             key_setup_date: None,
             password_auth_disabled: None,
         })
@@ -728,6 +747,14 @@ impl App {
                             old_host.and_then(|h| h.original_ssh_host.clone())
                         };
 
+                        // A blank password field keeps the stored secret (vault or
+                        // legacy plaintext); typed text replaces it on save.
+                        if form.fields[PASSWORD_FIELD_INDEX].value.trim().is_empty() {
+                            if let Some(secret) = old_host.and_then(|h| h.password.clone()) {
+                                host.password = Some(secret);
+                            }
+                        }
+
                         if let Some(slot) = state.hosts.get_mut(host_idx) {
                             *slot = host.clone();
                         }
@@ -808,6 +835,13 @@ impl App {
                 if idx < state.hosts.len() {
                     let removed = state.hosts.remove(idx);
                     self.view.status_message = Some(format!("Deleted '{}'.", removed.name));
+                    // Best effort: drop the vault entry so a later host of the
+                    // same name starts without a stale secret.
+                    if let Some(vault) = &mut self.vault {
+                        if vault.is_unlocked() {
+                            let _ = vault.remove(&removed.name);
+                        }
+                    }
                 }
             }
             self.save_manual_hosts().await;
@@ -825,7 +859,14 @@ impl App {
     /// Saves the manually-added hosts to `hosts.toml`.
     pub(crate) async fn save_manual_hosts(&mut self) {
         let hosts = self.state.read().await.hosts.clone();
-        if let Err(e) = config::save_hosts(&hosts) {
+        // With an unlocked vault, passwords are persisted there instead of the
+        // TOML (`Host::password` is never serialized); without one they stay
+        // memory-only for this session.
+        let result = match self.vault.as_mut() {
+            Some(vault) if vault.is_unlocked() => config::save_hosts_with_vault(&hosts, vault),
+            _ => config::save_hosts(&hosts),
+        };
+        if let Err(e) = result {
             self.view.status_message = Some(format!("Save failed: {e}"));
         }
     }

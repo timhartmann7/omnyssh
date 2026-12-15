@@ -208,6 +208,19 @@ pub enum CoreEvent {
         retry: bool,
         new_host_key: Option<String>,
     },
+    /// A connection's keyboard-interactive login asked for something other than
+    /// the password — typically a one-time code (2FA), issue #47. Frontends show
+    /// `prompt` verbatim (the server's own text) and answer with
+    /// [`crate::ssh::password::answer_kbd_challenge`]; `echo` says whether the
+    /// server echoes what is typed. Several may arrive in a row: the server may
+    /// ask more than one challenge before deciding.
+    KbdChallengeRequired {
+        request_id: u64,
+        host_name: HostId,
+        login: String,
+        prompt: String,
+        echo: bool,
+    },
     /// A connection encountered an unknown SSH host key and requires explicit user
     /// confirmation before authentication proceeds. Frontends answer with
     /// [`crate::ssh::host_key::answer`].

@@ -142,9 +142,14 @@ async fn forward_locale(channel: &russh::Channel<russh::client::Msg>) {
     }
 }
 
-/// Opens a channel and requests a remote PTY + shell (the `ssh -t` equivalent).
+/// Opens a channel and requests a remote PTY, then either the interactive shell
+/// or — when the host carries a per-host remote command (issue #163) — that
+/// command on the same PTY: the `ssh -t host 'cmd'` shape, where a configured
+/// command implies the forced TTY. The metrics/probe exec path in `session.rs`
+/// is separate and untouched.
 async fn open_shell(
     handle: &SshConnection,
+    host: &Host,
     lends_agent: bool,
     cols: u16,
     rows: u16,
@@ -176,10 +181,28 @@ async fn open_shell(
         )
         .await
         .context("request remote pty")?;
-    channel
-        .request_shell(false)
-        .await
-        .context("request remote shell")?;
+    // A configured command replaces the shell on the PTY just requested — like
+    // `ssh -t host 'cmd'`, never a bare `exec` without the TTY. Whitespace-only
+    // commands are treated as unset, so a stray blank in hosts.toml cannot turn
+    // every terminal into an instant-exit session.
+    match host
+        .remote_command
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+    {
+        Some(cmd) => {
+            channel
+                .exec(true, cmd)
+                .await
+                .context("request remote command")?;
+        }
+        None => {
+            channel
+                .request_shell(false)
+                .await
+                .context("request remote shell")?;
+        }
+    }
     Ok(channel)
 }
 
@@ -225,7 +248,7 @@ async fn session_task(
         return;
     }
     let result = match connected {
-        Ok(handle) => open_shell(&handle, lends_agent, cols, rows)
+        Ok(handle) => open_shell(&handle, &host, lends_agent, cols, rows)
             .await
             .map(|ch| (handle, ch)),
         Err(e) => Err(e),

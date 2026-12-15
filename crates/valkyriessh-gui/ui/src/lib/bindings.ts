@@ -632,6 +632,19 @@ async answerPassword(requestId: number, password: string | null) : Promise<Resul
 }
 },
 /**
+ * Answer the `kbd-challenge-required` prompt `request_id` (#47): the code, or
+ * other answer, to send to the server, or `null` to cancel that login. The
+ * server's own prompt text was shown verbatim; only the answer crosses inbound.
+ */
+async answerKbdChallenge(requestId: number, answer: string | null) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("answer_kbd_challenge", { requestId, answer }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Answer an unknown SSH host-key verification prompt (`trust_save`, `trust_once`, or `reject`).
  */
 async answerHostKey(requestId: number, decision: string) : Promise<Result<null, CommandError>> {
@@ -781,6 +794,51 @@ async sftpPlanSync(direction: string, localRoot: string, remoteRoot: string, loc
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Current vault state — safe to call before the prompt decides anything.
+ */
+async vaultState() : Promise<VaultStatus> {
+    return await TAURI_INVOKE("vault_state");
+},
+/**
+ * Unlock this session's vault with `master`. The argon2 KDF is blocking work — it
+ * runs on a blocking task so the async workers and the event bridge keep flowing
+ * (§3.4). A wrong master surfaces as the vault's opaque unlock failure.
+ */
+async vaultUnlock(master: string) : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_unlock", { master }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Create the vault with a new `master` and leave it unlocked. Creation happens
+ * exactly once — a second attempt is rejected by the core (`AlreadyInitialized`).
+ */
+async vaultCreate(master: string) : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_create", { master }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lock the session vault; the blob stays on disk and the next use needs `master`
+ * again.
+ */
+async vaultLock() : Promise<VaultStatus> {
+    return await TAURI_INVOKE("vault_lock");
+},
+/**
+ * Record that the frontend declined the vault-setup prompt for this session — the
+ * prompt stays suppressed until the app restarts.
+ */
+async vaultDecline() : Promise<void> {
+    await TAURI_INVOKE("vault_decline");
 }
 }
 
@@ -796,6 +854,7 @@ fileWriteDone: FileWriteDone,
 hostKeyVerificationRequired: HostKeyVerificationRequired,
 hostStatusChanged: HostStatusChanged,
 hostsLoaded: HostsLoaded,
+kbdChallengeRequired: KbdChallengeRequired,
 keyPassphraseRequired: KeyPassphraseRequired,
 keySetupComplete: KeySetupComplete,
 keySetupFailed: KeySetupFailed,
@@ -823,6 +882,7 @@ fileWriteDone: "file-write-done",
 hostKeyVerificationRequired: "host-key-verification-required",
 hostStatusChanged: "host-status-changed",
 hostsLoaded: "hosts-loaded",
+kbdChallengeRequired: "kbd-challenge-required",
 keyPassphraseRequired: "key-passphrase-required",
 keySetupComplete: "key-setup-complete",
 keySetupFailed: "key-setup-failed",
@@ -893,7 +953,15 @@ export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; 
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;
  * the key path itself never crosses the boundary.
  */
-export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaultTmuxSession?: string | null }
+export type HostDto = { name: string; hostname: string; user: string; port: number; tags: string[]; notes?: string | null; source: HostSourceDto; hasKey: boolean; passwordAuthDisabled?: boolean | null; monitoring: MonitorModeDto; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
+/**
+ * Command a terminal runs instead of a login shell (issue #163); `None` means a plain shell.
+ */
+remoteCommand?: string | null; 
+/**
+ * Allocate a pseudo-terminal even when running `remote_command` (issue #163).
+ */
+forceTty?: boolean; environment?: HostEnvironmentDto; readOnly?: boolean; defaultTmuxSession?: string | null }
 /**
  * Host environment tier for production safeguards (issue 16).
  */
@@ -906,7 +974,15 @@ export type HostEnvironmentDto = "standard" | "development" | "staging" | "produ
  * travel back out: the outbound `HostDto` omits both (§3.4). Inbound only, so it
  * derives `Deserialize` (not `Serialize`).
  */
-export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null }
+export type HostInputDto = { name: string; hostname: string; user: string; port: number; identityFile?: string | null; password?: string | null; proxyJump?: string | null; tags: string[]; notes?: string | null; monitoring?: MonitorModeDto | null; monitorPort?: number | null; localForwards: LocalForwardDto[]; tunnelAutostart: boolean; forwardAgent: boolean; 
+/**
+ * Issue #163: run this command instead of a login shell; blank collapses to `None`.
+ */
+remoteCommand?: string | null; 
+/**
+ * Issue #163: force a pseudo-terminal for the remote command.
+ */
+forceTty?: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null }
 /**
  * An unknown SSH host key was presented during handshake and requires explicit
  * user trust confirmation before authentication proceeds.
@@ -925,6 +1001,14 @@ export type HostStatusChanged = { hostName: string; status: ConnectionStatusDto 
  * cache; the bridge does not map `HostsLoaded` (tech-gui.md §3.4).
  */
 export type HostsLoaded = HostDto[]
+/**
+ * A connection's keyboard-interactive login asked for something other than the
+ * password — typically a one-time code (issue #47). Answered with
+ * `answer_kbd_challenge`; `prompt` is the server's own text, shown verbatim, and
+ * `echo` says whether what is typed comes back on screen. Several may arrive in
+ * a row: the server may ask more than one challenge before deciding.
+ */
+export type KbdChallengeRequired = { requestId: number; hostName: string; login: string; prompt: string; echo: boolean }
 /**
  * A private key is encrypted and no passphrase is cached yet. Frontends prompt
  * once per key path; the passphrase never crosses back out of the backend.
@@ -1136,6 +1220,11 @@ export type UpdateConfigDto = { checkOnStartup: boolean; skipVersion: string }
  * none is invented (§4.1).
  */
 export type UpdateInfoDto = { version: string; url: string; tag: string; canSelfUpdate: boolean }
+/**
+ * What the frontend's vault prompt renders from: does a vault file exist on disk,
+ * and is it unlocked in this session.
+ */
+export type VaultStatus = { exists: boolean; unlocked: boolean }
 
 /** tauri-specta globals **/
 

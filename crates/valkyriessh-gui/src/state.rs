@@ -5,11 +5,12 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tauri::ipc::Channel;
 use tokio::sync::mpsc;
+use valkyriessh_core::config::vault::{FileVault, SecretStore};
 use valkyriessh_core::event::{CoreEvent, SessionId, TransferId};
 use valkyriessh_core::ssh::client::Host;
 use valkyriessh_core::ssh::pool::PollManager;
@@ -110,6 +111,13 @@ pub struct GuiState {
     /// The last status of every tunnel that has not stopped, replayed to a
     /// frontend that reloads while its tunnels keep running.
     tunnel_statuses: Mutex<HashMap<String, TunnelStatusDto>>,
+    /// This session's encrypted password vault (issues #100/#149). `None` when the
+    /// config directory cannot be determined; behind an `Arc<Mutex<..>>` so commands
+    /// can move the whole vault into a blocking task for the argon2 KDF (§3.4).
+    vault: Arc<Mutex<Option<FileVault>>>,
+    /// The frontend declined the vault-setup prompt this session — the prompt stays
+    /// suppressed until the app restarts.
+    vault_declined: AtomicBool,
     /// Shared engine channel the bridge drains; cloned to `PollManager`/`PtyManager`.
     engine_tx: mpsc::Sender<CoreEvent>,
 }
@@ -132,6 +140,10 @@ impl GuiState {
             tunnels: Mutex::new(TunnelManager::new(engine_tx.clone())),
             tunnels_autostarted: AtomicBool::new(false),
             tunnel_statuses: Mutex::new(HashMap::new()),
+            vault: Arc::new(Mutex::new(
+                FileVault::default_location().and_then(|path| FileVault::load(path).ok()),
+            )),
+            vault_declined: AtomicBool::new(false),
             engine_tx,
         }
     }
@@ -186,6 +198,79 @@ impl GuiState {
         if let Some(poll) = self.poll.lock().expect("poll lock poisoned").as_ref() {
             poll.refresh_all();
         }
+    }
+
+    /// Vault slot handle for a command that runs the KDF-heavy lifecycle on a
+    /// blocking task. Cloned `Arc`, safe to move across tasks (§3.4).
+    pub fn vault_handle(&self) -> Arc<Mutex<Option<FileVault>>> {
+        self.vault.clone()
+    }
+
+    /// `(exists, unlocked)` pair the frontend's vault prompt renders from: a vault
+    /// file on disk and whether it is unlocked in this session. A missing slot (no
+    /// config directory) yields both false.
+    pub fn vault_status(&self) -> (bool, bool) {
+        match self.vault.lock().expect("vault lock poisoned").as_ref() {
+            Some(vault) => (vault.is_initialized(), vault.is_unlocked()),
+            None => (false, false),
+        }
+    }
+
+    /// Drop the session key; the blob stays on disk.
+    pub fn vault_lock(&self) {
+        if let Some(vault) = self.vault.lock().expect("vault lock poisoned").as_mut() {
+            vault.lock();
+        }
+    }
+
+    /// The stored secret for `name`, only while the vault is unlocked; a locked,
+    /// missing or failing lookup yields `None` so callers degrade to no-secret.
+    pub fn vault_lookup(&self, name: &str) -> Option<String> {
+        let slot = self.vault.lock().expect("vault lock poisoned");
+        match slot.as_ref() {
+            Some(vault) if vault.is_unlocked() => vault.lookup(name).ok().flatten(),
+            _ => None,
+        }
+    }
+
+    /// Re-hydrate hosts from the vault: a stored secret wins over any legacy
+    /// plaintext still on disk (`load_hosts_with_vault` semantics). No-op while
+    /// locked; per-host failures skip that host only.
+    pub fn hydrate_vault_secrets(&self, hosts: &mut [Host]) {
+        for host in hosts.iter_mut() {
+            if let Some(secret) = self.vault_lookup(&host.name) {
+                host.password = Some(secret);
+            }
+        }
+    }
+
+    /// Store `secret` for `host` in the vault; `Err` carries the vault's own message
+    /// (never the secret). Callers gate on [`Self::vault_status`] first.
+    pub fn vault_store(&self, host: &str, secret: &str) -> Result<(), String> {
+        let mut slot = self.vault.lock().expect("vault lock poisoned");
+        match slot.as_mut() {
+            Some(vault) => vault.store(host, secret).map_err(|e| e.to_string()),
+            None => Err("Vault unavailable: cannot determine the config directory".to_string()),
+        }
+    }
+
+    /// Best-effort drop of `host`'s secret from the vault (delete host / key setup
+    /// superseding a password). Errors are swallowed: the visible outcome already
+    /// succeeded, and a stale secret is harmless.
+    pub fn vault_remove(&self, host: &str) {
+        if let Ok(mut slot) = self.vault.lock() {
+            if let Some(vault) = slot.as_mut() {
+                let _ = vault.remove(host);
+            }
+        }
+    }
+
+    /// Mark the session's vault prompt declined; one-shot until app restart.
+    /// Returns whether this call was the first decline of the session.
+    pub fn mark_vault_declined(&self) -> bool {
+        self.vault_declined
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
 
     /// Reserve the single key-setup slot for `host`. `Ok` starts the run; `Err` names the

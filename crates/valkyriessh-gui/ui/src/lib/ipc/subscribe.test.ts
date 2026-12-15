@@ -37,6 +37,7 @@ vi.mock('#lib/bindings', () => {
       updateAvailable: channel('updateAvailable'),
       keyPassphraseRequired: channel('keyPassphraseRequired'),
       passwordRequired: channel('passwordRequired'),
+      kbdChallengeRequired: channel('kbdChallengeRequired'),
       hostKeyVerificationRequired: channel('hostKeyVerificationRequired'),
       error: channel('error')
     }
@@ -104,8 +105,18 @@ describe('startEventBridge', () => {
     const second = { ...first, requestId: 8, hostName: 'db' };
     listeners.passwordRequired({ payload: first });
     listeners.passwordRequired({ payload: second });
-    expect(get(passwordPrompt)).toEqual(first);
-    expect(get(passwordQueue)).toEqual([first, second]);
+    expect(get(passwordPrompt)).toEqual({ kind: 'password', ...first });
+    expect(get(passwordQueue)).toEqual([
+      { kind: 'password', ...first },
+      { kind: 'password', ...second }
+    ]);
+  });
+
+  it('queues keyboard-interactive challenges with the server text (#47)', async () => {
+    await startEventBridge();
+    const challenge = { requestId: 9, hostName: 'nas', login: 'admin@10.0.0.5', prompt: 'Verification code: ', echo: false };
+    listeners.kbdChallengeRequired({ payload: challenge });
+    expect(get(passwordQueue)).toEqual([{ kind: 'challenge', ...challenge }]);
   });
 
   it('terminal-exited closes the tab whose backend id matches', async () => {

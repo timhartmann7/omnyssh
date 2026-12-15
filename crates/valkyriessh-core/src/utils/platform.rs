@@ -54,6 +54,13 @@ pub fn snippets_config_path() -> Option<PathBuf> {
     app_config_dir().map(|d| d.join("snippets.toml"))
 }
 
+/// Returns the path to the encrypted password vault (issues #100/#149).
+/// The blob is written atomically with 0600 permissions by
+/// [`crate::config::vault::FileVault`].
+pub fn vault_path() -> Option<PathBuf> {
+    app_config_dir().map(|d| d.join("vault.bin"))
+}
+
 /// Removes rolling log files in `log_dir` older than `max_age_days`.
 ///
 /// Best-effort and fault-tolerant: a missing directory, an unreadable entry,

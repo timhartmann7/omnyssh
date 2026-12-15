@@ -86,6 +86,22 @@ pub async fn forward_core_events(
                 }
                 .emit(&app);
             }
+            CoreEvent::KbdChallengeRequired {
+                request_id,
+                host_name,
+                login,
+                prompt,
+                echo,
+            } => {
+                let _ = events::KbdChallengeRequired {
+                    request_id,
+                    host_name,
+                    login,
+                    prompt,
+                    echo,
+                }
+                .emit(&app);
+            }
             CoreEvent::HostKeyVerificationRequired {
                 request_id,
                 host,

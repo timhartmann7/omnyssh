@@ -10,6 +10,9 @@
 pub mod app_config;
 pub mod snippets;
 pub mod ssh_config;
+/// Encrypted password vault (issues #100/#149): argon2id + AES-256-GCM blob,
+/// behind the [`vault::SecretStore`] trait so a keyring backend can slot in later.
+pub mod vault;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -73,6 +76,58 @@ pub fn save_hosts(hosts: &[Host]) -> anyhow::Result<()> {
     let content = toml::to_string_pretty(&file).context("Failed to serialise hosts")?;
 
     write_private_file(&path, content.as_bytes())
+}
+
+/// Save hosts with their passwords routed into `store` instead of the TOML.
+///
+/// `Host::password` is `skip_serializing`, so this is the *only* way to persist
+/// a password across sessions: it lands in the vault (issue #100) while
+/// `hosts.toml` keeps the host list without secrets.
+pub fn save_hosts_with_vault(
+    hosts: &[Host],
+    store: &mut dyn vault::SecretStore,
+) -> anyhow::Result<()> {
+    for host in hosts {
+        if let Some(password) = &host.password {
+            store.store(&host.name, password)?;
+        }
+    }
+    save_hosts(hosts)
+}
+
+/// Load hosts and re-hydrate secrets from `store` (vault entries win over any
+/// legacy plaintext that is still on disk).
+pub fn load_hosts_with_vault(store: &dyn vault::SecretStore) -> anyhow::Result<Vec<Host>> {
+    let mut hosts = load_hosts()?;
+    for host in hosts.iter_mut() {
+        if let Some(secret) = store.lookup(&host.name)? {
+            host.password = Some(secret);
+        }
+    }
+    Ok(hosts)
+}
+
+/// First-run migration: move every plaintext password out of the in-memory host
+/// list into `store` and rewrite `hosts.toml` secret-free. Returns how many
+/// passwords were migrated (hosts without a password are left alone). Callers
+/// use this to detect the first run after the vault feature shipped.
+pub fn migrate_hosts_to_vault(
+    hosts: &[Host],
+    store: &mut dyn vault::SecretStore,
+) -> anyhow::Result<usize> {
+    let mut migrated = 0;
+    for host in hosts {
+        if let Some(password) = &host.password {
+            store.store(&host.name, password)?;
+            migrated += 1;
+        }
+    }
+    if migrated > 0 {
+        // Rewrite the file so the plaintext bytes never persist (they are still
+        // in memory on `hosts`, but `save_hosts` skips them via serde).
+        save_hosts(hosts)?;
+    }
+    Ok(migrated)
 }
 
 /// Writes `content` atomically to `path` with owner-only permissions from the
@@ -379,12 +434,18 @@ mod tests {
     }
 
     #[test]
-    fn hostsfile_password_survives_roundtrip() {
-        // Confirms passwords are persisted in plaintext.
+    fn hostsfile_never_serializes_password() {
+        // Issue #100: secrets live in the vault, never in `hosts.toml`.
         let mut h = host("a", HostSource::Manual);
         h.password = Some("secret".to_string());
         let toml_str = toml::to_string_pretty(&HostsFile { hosts: vec![h] }).unwrap();
-        let parsed: HostsFile = toml::from_str(&toml_str).unwrap();
+        assert!(!toml_str.contains("secret"));
+
+        // Legacy files that still carry a plaintext password keep parsing, so
+        // the first-run migration (`migrate_hosts_to_vault`) can scrub them.
+        let legacy = "\
+[[hosts]]\nname = \"a\"\nhostname = \"h\"\nuser = \"u\"\nport = 22\npassword = \"secret\"\n";
+        let parsed: HostsFile = toml::from_str(legacy).unwrap();
         assert_eq!(parsed.hosts[0].password.as_deref(), Some("secret"));
     }
 }

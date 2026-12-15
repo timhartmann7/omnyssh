@@ -26,6 +26,11 @@ struct State {
     /// Prompts waiting for an answer, by request id.
     pending: HashMap<u64, oneshot::Sender<Option<String>>>,
     last_request: u64,
+    /// The frontend channel keyboard-interactive challenges are asked on
+    /// (#47), registered once at startup like the host-key prompter. Without
+    /// one, a challenge is not answerable and the login falls back to refusing
+    /// it, as before.
+    challenge_tx: Option<mpsc::Sender<CoreEvent>>,
 }
 
 /// How a server takes the login password.
@@ -120,13 +125,80 @@ pub enum PasswordError {
 /// # Errors
 /// [`PasswordError::NotRequested`] when no connection waits on that request.
 pub fn answer(request_id: u64, password: Option<String>) -> Result<(), PasswordError> {
+    deliver(request_id, password)
+}
+
+/// Answers the prompt `request_id` of a [`CoreEvent::KbdChallengeRequired`]
+/// (#47): `Some(answer)` to send it to the server, `None` to cancel the login.
+/// The answer crosses only inbound, like a password.
+///
+/// # Errors
+/// [`PasswordError::NotRequested`] when no connection waits on that request.
+pub fn answer_kbd_challenge(request_id: u64, answer: Option<String>) -> Result<(), PasswordError> {
+    deliver(request_id, answer)
+}
+
+/// Hands an answer to whichever prompt waits on `request_id` — password or
+/// keyboard-interactive challenge; request ids come from one counter, so the
+/// two never collide.
+fn deliver(request_id: u64, value: Option<String>) -> Result<(), PasswordError> {
     let reply = state()
         .pending
         .remove(&request_id)
         .ok_or(PasswordError::NotRequested)?;
-    reply
-        .send(password)
-        .map_err(|_| PasswordError::NotRequested)
+    reply.send(value).map_err(|_| PasswordError::NotRequested)
+}
+
+/// Registers the frontend event channel that displays keyboard-interactive
+/// challenge prompts (#47). Frontends with an interactive login call this once
+/// at startup, next to [`crate::ssh::host_key::register_prompter`]. Without it,
+/// a challenge gets no answer and the login refuses it as before.
+pub fn register_challenge_prompter(tx: mpsc::Sender<CoreEvent>) {
+    state().challenge_tx = Some(tx);
+}
+
+/// Asks the user for one keyboard-interactive challenge answer (#47): sends
+/// [`CoreEvent::KbdChallengeRequired`] carrying the server's prompt verbatim and
+/// waits for [`answer_kbd_challenge`]. `Err` when there is no frontend to ask,
+/// the user cancelled, or nobody answered within [`PROMPT_TIMEOUT`]; the login
+/// then falls back to turning the challenge down.
+pub(crate) async fn ask_challenge(
+    host_name: &str,
+    login: &str,
+    prompt: &str,
+    echo: bool,
+) -> Result<String, NoAnswer> {
+    // No registered frontend: nothing would ever answer this, so fail at once
+    // and let the caller refuse the challenge as it always did.
+    let Some(tx) = state().challenge_tx.clone() else {
+        return Err(NoAnswer::Cancelled);
+    };
+    let (reply, answer) = oneshot::channel();
+    let request_id = {
+        let mut state = state();
+        state.last_request += 1;
+        let id = state.last_request;
+        state.pending.insert(id, reply);
+        id
+    };
+    let _pending = Pending(request_id);
+    let asked = tx
+        .send(CoreEvent::KbdChallengeRequired {
+            request_id,
+            host_name: host_name.to_string(),
+            login: login.to_string(),
+            prompt: prompt.to_string(),
+            echo,
+        })
+        .await;
+    if asked.is_err() {
+        return Err(NoAnswer::Cancelled);
+    }
+    match tokio::time::timeout(PROMPT_TIMEOUT, answer).await {
+        Ok(Ok(Some(value))) => Ok(value),
+        Ok(_) => Err(NoAnswer::Cancelled),
+        Err(_) => Err(NoAnswer::TimedOut),
+    }
 }
 
 /// What a password prompt shows.

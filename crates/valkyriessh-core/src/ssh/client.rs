@@ -132,8 +132,14 @@ pub struct Host {
     /// otherwise use up the server's `MaxAuthTries` first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub identities_only: bool,
-    /// Password for password-based authentication (not recommended, used for initial setup).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Password for password-based authentication.
+    ///
+    /// NEVER persisted to `hosts.toml` (issue #100): legacy plaintext values in
+    /// existing config files are still parsed into this field on load, but any
+    /// save drops them from disk. The persistent home for secrets is the
+    /// encrypted vault in [`crate::config::vault`]. When no password is present
+    /// at connect time the interactive prompt flow (PasswordRequired) applies.
+    #[serde(default, skip_serializing)]
     pub password: Option<String>,
     /// ProxyJump host alias (for bastion / jump-host setups).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,6 +186,17 @@ pub struct Host {
     /// root on the host can use it while a terminal is open, so it is opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forward_agent: bool,
+    /// Command run instead of the interactive shell when a terminal opens
+    /// (`ssh -t host 'cmd'`, issue #163). The value is passed to the server
+    /// verbatim; `None` keeps the plain login shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_command: Option<String>,
+    /// Force a PTY for this host's sessions (`RequestTTY` from `~/.ssh/config`).
+    /// Every terminal session already requests one, so this records the intent and
+    /// round-trips the setting; a configured [`Self::remote_command`] implies the
+    /// forced TTY regardless (the command runs on the PTY channel).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force_tty: bool,
 
     // -----------------------------------------------------------------------
     // Auto SSH Key Setup metadata
@@ -238,6 +255,8 @@ impl Default for Host {
             local_forwards: Vec::new(),
             tunnel_autostart: false,
             forward_agent: false,
+            remote_command: None,
+            force_tty: false,
             key_setup_date: None,
             password_auth_disabled: None,
         }
@@ -275,6 +294,37 @@ mod tests {
         let written = toml::to_string(&host).expect("serialize");
         assert!(!written.contains("monitoring"), "{written}");
         assert!(!written.contains("monitor_port"), "{written}");
+    }
+
+    /// The same guarantee for the issue #163 fields: a `hosts.toml` written before
+    /// they existed must still parse, and saving an untouched host must not add
+    /// `remote_command` or `force_tty` to the file.
+    #[test]
+    fn the_remote_command_default_round_trips_without_touching_the_file() {
+        let host: Host = toml::from_str("name = \"web\"\nhostname = \"10.0.0.1\"\n")
+            .expect("a host without the #163 fields still parses");
+        assert_eq!(host.remote_command, None);
+        assert!(!host.force_tty);
+
+        let written = toml::to_string(&host).expect("serialize");
+        assert!(!written.contains("remote_command"), "{written}");
+        assert!(!written.contains("force_tty"), "{written}");
+    }
+
+    /// A host that sets both fields round-trips them through `hosts.toml`.
+    #[test]
+    fn remote_command_and_force_tty_round_trip_when_set() {
+        let host = Host {
+            name: String::from("kiosk"),
+            hostname: String::from("10.0.0.7"),
+            remote_command: Some(String::from("/bin/sh -l")),
+            force_tty: true,
+            ..Host::default()
+        };
+        let written = toml::to_string(&host).expect("serialize");
+        let back: Host = toml::from_str(&written).expect("parse back");
+        assert_eq!(back.remote_command.as_deref(), Some("/bin/sh -l"));
+        assert!(back.force_tty);
     }
 
     /// The wire and the TUI form spell the mode differently, so a hand-edited

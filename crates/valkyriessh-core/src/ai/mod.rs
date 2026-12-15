@@ -250,24 +250,25 @@ pub fn provider_for(config: &AiConfig) -> Result<Box<dyn AiProvider>, AiError> {
 /// crate dependency; anything it cannot confidently call loopback is treated as
 /// remote (fail-safe direction).
 pub fn endpoint_is_loopback(url: &str) -> bool {
-    let lowered = url.trim().to_ascii_lowercase();
-    let after_scheme = match lowered.find("://") {
-        Some(i) => &lowered[i + 3..],
-        None => &lowered[..],
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
     };
-    let authority = after_scheme.split('/').next().unwrap_or("");
-    // Strip userinfo, then the port — but keep bracketed IPv6 intact.
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        match rest.find(']') {
-            // Bracketed IPv6: keep the address inside the brackets, drop both.
-            Some(i) => &host_port[1..i + 1],
-            None => host_port,
-        }
-    } else {
-        host_port.split(':').next().unwrap_or(host_port)
+    let Some(host) = parsed.host_str() else {
+        return false;
     };
-    host == "localhost" || host == "::1" || host.starts_with("127.")
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+
+    // URL host strings may bracket IPv6 literals; parse the actual IP rather
+    // than trusting textual prefixes such as "127." in attacker-controlled DNS.
+    let address = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    address
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The privacy warning the UI layer shows for a non-loopback endpoint: prompts (and
@@ -650,6 +651,11 @@ mod tests {
         assert!(endpoint_is_loopback("http://localhost:11434/v1"));
         assert!(endpoint_is_loopback("http://[::1]:8080/v1"));
         assert!(endpoint_is_loopback("https://127.0.1.5:9000"));
+        assert!(!endpoint_is_loopback("http://127.attacker.example:8080/v1"));
+        assert!(!endpoint_is_loopback("http://127.0.0.1.evil.example/v1"));
+        assert!(!endpoint_is_loopback(
+            "http://localhost.attacker.example/v1"
+        ));
         assert!(!endpoint_is_loopback("https://example.com/v1"));
         assert!(!endpoint_is_loopback("http://10.0.0.5:8080/v1"));
         assert!(!endpoint_is_loopback(""));

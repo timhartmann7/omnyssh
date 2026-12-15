@@ -14,7 +14,7 @@ demo.tape
 /DISTRIBUTION.md
 
 # GUI: node + Tauri build outputs, updater signing key.
-node_modules/
+node_modules
 crates/valkyriessh-gui/gen/
 crates/valkyriessh-gui/ui/build/
 crates/valkyriessh-gui/ui/.svelte-kit/

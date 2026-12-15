@@ -4,8 +4,32 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use valkyriessh_core::config::vault::{SecretStore, VaultError};
 use valkyriessh_core::event::SessionId;
 use valkyriessh_core::ssh::pty::PtyManager;
+
+/// Read-only view of the shared vault for sudo auto-fill lookups (issue #59).
+/// Terminal sessions only ever *read* a credential; store/remove are refused so
+/// no fill path can mutate vault state. A poisoned lock reads as unavailable —
+/// never fill on doubt.
+struct AutofillVault(Arc<Mutex<FileVault>>);
+
+impl SecretStore for AutofillVault {
+    fn lookup(&self, host: &str) -> Result<Option<String>, VaultError> {
+        match self.0.lock() {
+            Ok(guard) => guard.lookup(host),
+            Err(_) => Err(VaultError::Locked),
+        }
+    }
+
+    fn store(&mut self, _host: &str, _secret: &str) -> Result<(), VaultError> {
+        Err(VaultError::Locked)
+    }
+
+    fn remove(&mut self, _host: &str) -> Result<bool, VaultError> {
+        Err(VaultError::Locked)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Terminal multi-session view state
@@ -250,9 +274,19 @@ impl App {
         // OSC 52 clipboard writes (#58) are scanned on the TUI path when enabled;
         // the GUI front end routes them inside xterm.js instead.
         let osc52 = self.config.general.osc52_enabled;
-        let mgr = self
-            .pty_manager
-            .get_or_insert_with(move || PtyManager::new().with_osc52(osc52));
+        // Sudo auto-fill (issue #59, phase 2): the global `[security]` master
+        // switch plus the vault as the only credential source. Missing either —
+        // or the per-host `sudo_autofill` flag off — leaves the feature inert.
+        let autofill_master = self.config.security.sudo_autofill_enabled;
+        let autofill_vault: Option<Arc<dyn SecretStore>> = self
+            .vault
+            .as_ref()
+            .map(|vault| Arc::new(AutofillVault(Arc::clone(vault))) as Arc<dyn SecretStore>);
+        let mgr = self.pty_manager.get_or_insert_with(move || {
+            PtyManager::new()
+                .with_osc52(osc52)
+                .with_sudo_autofill(autofill_vault, autofill_master)
+        });
         match mgr.open(&host, pty_cols, pty_rows, self.core_tx.clone()) {
             Ok(session_id) => {
                 let Some(parser) = mgr.parser_for(session_id) else {
@@ -323,9 +357,17 @@ impl App {
         let pty_rows = rows.saturating_sub(4);
         let pty_cols = cols.saturating_sub(2);
         let osc52 = self.config.general.osc52_enabled;
-        let mgr = self
-            .pty_manager
-            .get_or_insert_with(move || PtyManager::new().with_osc52(osc52));
+        // Sudo auto-fill (issue #59, phase 2): same double opt-in as `open_term_tab`.
+        let autofill_master = self.config.security.sudo_autofill_enabled;
+        let autofill_vault: Option<Arc<dyn SecretStore>> = self
+            .vault
+            .as_ref()
+            .map(|vault| Arc::new(AutofillVault(Arc::clone(vault))) as Arc<dyn SecretStore>);
+        let mgr = self.pty_manager.get_or_insert_with(move || {
+            PtyManager::new()
+                .with_osc52(osc52)
+                .with_sudo_autofill(autofill_vault, autofill_master)
+        });
 
         match mgr.open(&host, pty_cols, pty_rows, self.core_tx.clone()) {
             Ok(session_id) => {

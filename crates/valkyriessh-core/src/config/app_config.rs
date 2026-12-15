@@ -18,6 +18,26 @@ pub struct AppConfig {
     /// Metric severity thresholds shared by TUI and GUI (issue #53). Defaults keep
     /// the historic 60 % / 85 % levels; see [`ThresholdConfig`] for the rationale.
     pub thresholds: ThresholdConfig,
+    /// Optional cloud configuration sync (#66, phase 2 transport). Disabled by
+    /// default: nothing leaves the machine until `enabled = true` AND a backend
+    /// is configured. See `docs/design/cloud-sync.md` and [`crate::sync`].
+    pub cloud_sync: CloudSyncConfig,
+    /// Security-sensitive opt-ins (issue #59). Holds the master switch that gates
+    /// sudo auto-fill; default off — see [`SecurityConfig`].
+    pub security: SecurityConfig,
+}
+
+/// Security-sensitive opt-in behaviors. Every field defaults to false, so a
+/// config written by an older version stays valid and behavior-neutral.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// Master switch for sudo password auto-fill in terminal tabs (issue #59,
+    /// design `docs/design/sudo-autofill.md`). Default **off**: a fill sends the
+    /// host's stored credential to a privilege-escalation prompt, so it requires
+    /// this global switch *and* the per-host `sudo_autofill = true` flag — either
+    /// missing means no fill, ever.
+    pub sudo_autofill_enabled: bool,
 }
 
 /// General / runtime settings.
@@ -366,6 +386,77 @@ impl Default for KeybindingsConfig {
     }
 }
 
+/// Optional cloud configuration sync settings (#66, phase 2).
+///
+/// Persisted in the config file's `[cloud-sync]` section. Off by default and
+/// offline-safe by default (`backend = "local"`): no request ever leaves the
+/// machine unless the user explicitly enables the section AND points it at a
+/// remote endpoint.
+///
+/// **No secret is ever persisted here.** The sync passphrase (blob sealing key)
+/// is a per-session runtime value, exactly like the vault master password; the
+/// WebDAV HTTP password is read from the [`crate::sync::WEBDAV_PASSWORD_ENV`]
+/// environment variable at run time. A future OS-keyring slot can replace that
+/// lookup behind the same seam the vault's [`crate::config::vault::SecretStore`]
+/// documents, without touching callers or the on-disk format.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloudSyncConfig {
+    /// Master switch. `false` means backend construction fails with a typed
+    /// error; nothing in this section is ever active without it.
+    pub enabled: bool,
+    /// Which [`crate::sync::SyncBackend`] implementation to use: `"local"` (the
+    /// phase-1 reference directory backend — offline) or `"webdav"` (the phase-2
+    /// remote transport). Anything else is rejected when the section is enabled.
+    pub backend: String,
+    /// WebDAV base URL (collection path), e.g. `https://dav.example.org/valkyrie`.
+    /// Required when `backend = "webdav"`; must be an `http(s)` URL with a host.
+    pub url: String,
+    /// Basic-auth username for the WebDAV endpoint. A username, not a secret;
+    /// empty means anonymous access. The matching password comes from the
+    /// environment (see [`crate::sync::WEBDAV_PASSWORD_ENV`]), never this file.
+    pub username: String,
+    /// Per-request wall-clock bound (seconds), clamped by [`Self::sanitized`]
+    /// so a hand-edited config can neither hang nor run unbounded requests.
+    pub timeout_secs: u64,
+}
+
+impl CloudSyncConfig {
+    /// Inclusive bounds [`Self::sanitized`] clamps into (same discipline as
+    /// [`AiConfig`]).
+    pub const MIN_TIMEOUT_SECS: u64 = 5;
+    pub const MAX_TIMEOUT_SECS: u64 = 300;
+
+    /// A copy with `timeout_secs` clamped into the bounds above, so every
+    /// backend built from this config carries a bounded request timeout.
+    pub fn sanitized(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            backend: self.backend.clone(),
+            url: self.url.clone(),
+            username: self.username.clone(),
+            timeout_secs: self
+                .timeout_secs
+                .clamp(Self::MIN_TIMEOUT_SECS, Self::MAX_TIMEOUT_SECS),
+        }
+    }
+}
+
+impl Default for CloudSyncConfig {
+    fn default() -> Self {
+        Self {
+            // Off by default: sync is opt-in and per-machine (design doc §1).
+            enabled: false,
+            // The offline reference backend — enabling without picking a remote
+            // never touches the network.
+            backend: String::from("local"),
+            url: String::new(),
+            username: String::new(),
+            timeout_secs: 30,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Config file loading
 // ---------------------------------------------------------------------------
@@ -508,6 +599,17 @@ pub fn save_confirmations_config(confirmations: &ConfirmationsConfig) -> anyhow:
 pub fn save_threshold_config(thresholds: &ThresholdConfig) -> anyhow::Result<()> {
     let thresholds = thresholds.clone();
     persist_config(move |config| config.thresholds = thresholds)
+}
+
+/// Saves the cloud-sync preferences to the config file's `[cloud-sync]`
+/// section (#66, phase 2). Mirrors [`save_ai_config`]; the settings screen and
+/// IPC bindings land in a later phase per the design doc's scope.
+///
+/// # Errors
+/// Returns an error if the config file cannot be written or parsed.
+pub fn save_cloud_sync_config(cloud_sync: &CloudSyncConfig) -> anyhow::Result<()> {
+    let cloud_sync = cloud_sync.clone();
+    persist_config(move |config| config.cloud_sync = cloud_sync)
 }
 
 #[cfg(test)]
@@ -798,5 +900,82 @@ mod tests {
         }
         .sanitized();
         assert!(equal.is_valid());
+    }
+
+    /// Sync must be off by default (#66): nothing reaches the network, and no
+    /// endpoint or credential is configured until the user opts in. The default
+    /// backend is the offline local reference implementation.
+    #[test]
+    fn cloud_sync_defaults_to_disabled() {
+        let cfg = CloudSyncConfig::default();
+        assert!(!cfg.enabled, "cloud sync must never be on by default (#66)");
+        assert_eq!(cfg.backend, "local");
+        assert!(cfg.url.is_empty());
+        assert!(cfg.username.is_empty());
+        assert_eq!(cfg.timeout_secs, 30);
+    }
+
+    /// A config file written before the `[cloud-sync]` section existed must still
+    /// parse, falling back to the disabled default (same obligation as `[ai]`).
+    #[test]
+    fn config_without_cloud_sync_section_parses() {
+        let cfg: AppConfig = toml::from_str("[ui]\ntheme = \"nord\"\n").unwrap();
+        assert!(!cfg.cloud_sync.enabled);
+        assert_eq!(cfg.cloud_sync.backend, "local");
+    }
+
+    #[test]
+    fn cloud_sync_config_round_trips_through_toml() {
+        let mut cfg = AppConfig::default();
+        cfg.cloud_sync.enabled = true;
+        cfg.cloud_sync.backend = "webdav".to_string();
+        cfg.cloud_sync.url = "https://dav.example.org/valkyrie".to_string();
+        cfg.cloud_sync.username = "alice".to_string();
+
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&serialized).unwrap();
+        assert!(parsed.cloud_sync.enabled);
+        assert_eq!(parsed.cloud_sync.backend, "webdav");
+        assert_eq!(parsed.cloud_sync.url, "https://dav.example.org/valkyrie");
+        assert_eq!(parsed.cloud_sync.username, "alice");
+    }
+
+    /// The timeout bound is clamped, not rejected: a hand-edited config can
+    /// neither ask for a zero-second (disabled) timeout nor an unbounded one.
+    #[test]
+    fn cloud_sync_timeout_is_clamped() {
+        let cfg = CloudSyncConfig {
+            timeout_secs: 0,
+            ..CloudSyncConfig::default()
+        };
+        assert_eq!(
+            cfg.sanitized().timeout_secs,
+            CloudSyncConfig::MIN_TIMEOUT_SECS
+        );
+
+        let huge = CloudSyncConfig {
+            timeout_secs: u64::MAX,
+            ..CloudSyncConfig::default()
+        };
+        assert_eq!(
+            huge.sanitized().timeout_secs,
+            CloudSyncConfig::MAX_TIMEOUT_SECS
+        );
+    }
+
+    #[test]
+    fn security_section_defaults_off_and_round_trips() {
+        // A config written before `[security]` existed loads with the master
+        // switch off (issue #59): default-off means no behavior change anywhere.
+        let legacy: AppConfig = toml::from_str("").expect("empty config parses");
+        assert!(!legacy.security.sudo_autofill_enabled);
+
+        let on: AppConfig =
+            toml::from_str("[security]\nsudo_autofill_enabled = true\n").expect("parses");
+        assert!(on.security.sudo_autofill_enabled);
+
+        let text = toml::to_string(&on).expect("serializes");
+        let back: AppConfig = toml::from_str(&text).expect("round-trips");
+        assert!(back.security.sudo_autofill_enabled);
     }
 }

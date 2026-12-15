@@ -21,6 +21,9 @@ pub mod services;
 pub mod session;
 pub mod sftp;
 pub mod sftp_sync;
+/// Sudo password auto-fill (issue #59, phase 2): anchored PTY prompt detection
+/// and one-shot masked credential injection behind double opt-in.
+pub mod sudo_autofill;
 pub mod systemd;
 pub mod transfer_queue;
 pub mod tunnel;

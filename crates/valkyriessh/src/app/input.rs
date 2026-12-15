@@ -290,7 +290,7 @@ impl App {
                     Ok(v)
                 }) {
                     Ok(vault) => {
-                        self.vault = Some(vault);
+                        self.vault = Some(Arc::new(Mutex::new(vault)));
                         self.hydrate_vault_secrets().await;
                         self.view.status_message =
                             Some(String::from("✓ Credential vault unlocked."));
@@ -330,7 +330,7 @@ impl App {
                     Ok(v)
                 }) {
                     Ok(vault) => {
-                        self.vault = Some(vault);
+                        self.vault = Some(Arc::new(Mutex::new(vault)));
                         self.view.status_message =
                             Some(String::from("✓ Credential vault created."));
                     }

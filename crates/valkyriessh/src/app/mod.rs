@@ -10,7 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Stdout;
 use std::path::PathBuf;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::Duration;
 
 use ratatui::{backend::CrosstermBackend, Terminal};
@@ -342,7 +342,9 @@ pub struct App {
     /// Application config — retained so update preferences can be persisted.
     config: AppConfig,
     /// The credential vault, present once created or unlocked this session.
-    pub vault: Option<FileVault>,
+    /// Shared behind a mutex so terminal sessions can look up their host's
+    /// stored secret for sudo auto-fill (issue #59) without borrowing the App.
+    pub vault: Option<Arc<Mutex<FileVault>>>,
     /// Set once the vault prompt was declined or failed; stops re-asking.
     pub vault_declined: bool,
 }
@@ -769,14 +771,20 @@ impl App {
     /// unlocked vault; called after unlock and when hosts arrive.
     pub(crate) async fn hydrate_vault_secrets(&mut self) {
         let mut state = self.state.write().await;
-        if let Some(vault) = &self.vault {
-            if !vault.is_unlocked() {
-                return;
-            }
-            for host in &mut state.hosts {
-                if let Ok(Some(secret)) = vault.lookup(&host.name) {
-                    host.password = Some(secret);
-                }
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        // A poisoned lock means a mutator panicked earlier: skip hydration
+        // rather than fill hosts from half-written vault state.
+        let Ok(guard) = vault.lock() else {
+            return;
+        };
+        if !guard.is_unlocked() {
+            return;
+        }
+        for host in &mut state.hosts {
+            if let Ok(Some(secret)) = guard.lookup(&host.name) {
+                host.password = Some(secret);
             }
         }
     }
@@ -797,10 +805,12 @@ impl App {
                     state.hosts = hosts;
                     // Re-apply vault secrets to the freshly loaded hosts.
                     if let Some(vault) = &self.vault {
-                        if vault.is_unlocked() {
-                            for host in &mut state.hosts {
-                                if let Ok(Some(secret)) = vault.lookup(&host.name) {
-                                    host.password = Some(secret);
+                        if let Ok(guard) = vault.lock() {
+                            if guard.is_unlocked() {
+                                for host in &mut state.hosts {
+                                    if let Ok(Some(secret)) = guard.lookup(&host.name) {
+                                        host.password = Some(secret);
+                                    }
                                 }
                             }
                         }
@@ -982,12 +992,13 @@ impl App {
                         host.password = None;
                     }
                     // Best effort: the stored secret is obsolete once key auth works.
-                    if let Some(vault) = &mut self.vault {
-                        if vault.is_unlocked() {
-                            let _ = vault.remove(&host_name);
+                    if let Some(vault) = &self.vault {
+                        if let Ok(mut guard) = vault.lock() {
+                            if guard.is_unlocked() {
+                                let _ = guard.remove(&host_name);
+                            }
                         }
                     }
-                    // Persist updated hosts to disk.
                     if let Err(e) = config::save_hosts(&state.hosts) {
                         tracing::warn!("Failed to save hosts after key setup: {}", e);
                     }

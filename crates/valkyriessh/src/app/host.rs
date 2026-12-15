@@ -897,9 +897,11 @@ impl App {
                     self.view.status_message = Some(format!("Deleted '{}'.", removed.name));
                     // Best effort: drop the vault entry so a later host of the
                     // same name starts without a stale secret.
-                    if let Some(vault) = &mut self.vault {
-                        if vault.is_unlocked() {
-                            let _ = vault.remove(&removed.name);
+                    if let Some(vault) = &self.vault {
+                        if let Ok(mut guard) = vault.lock() {
+                            if guard.is_unlocked() {
+                                let _ = guard.remove(&removed.name);
+                            }
                         }
                     }
                 }
@@ -922,9 +924,14 @@ impl App {
         // With an unlocked vault, passwords are persisted there instead of the
         // TOML (`Host::password` is never serialized); without one they stay
         // memory-only for this session.
-        let result = match self.vault.as_mut() {
-            Some(vault) if vault.is_unlocked() => config::save_hosts_with_vault(&hosts, vault),
-            _ => config::save_hosts(&hosts),
+        let result = match self.vault.as_ref() {
+            Some(vault) => match vault.lock() {
+                Ok(mut guard) if guard.is_unlocked() => {
+                    config::save_hosts_with_vault(&hosts, &mut *guard)
+                }
+                _ => config::save_hosts(&hosts),
+            },
+            None => config::save_hosts(&hosts),
         };
         if let Err(e) = result {
             self.view.status_message = Some(format!("Save failed: {e}"));

@@ -1,6 +1,7 @@
 # Sudo password auto-fill (issue #59) — design & phase plan
 
-Status: **design draft** — no behavior ships yet. Phase 1 (config plumbing only)
+Status: phases 1–2 shipped; explicit "Run as sudo" action remains future work.
+Phase 1 was config plumbing only, and phase 2 (prompt detection + auto-fill)
 has landed; everything below the config knob is gated on review of this document.
 Upstream request: timhartmann7/omnyssh #154.
 
@@ -96,8 +97,9 @@ so the human confirms before any byte is written to the PTY.
 | Phase | Scope | Risk surface |
 |---|---|---|
 | **1 (shipped)** | `sudo_autofill` bool on `Host`, parsed from `hosts.toml`, default false, absent-on-disk when unset. No behavior change anywhere. DTO/GUI left untouched to avoid bindings drift. | none |
-| 2 | "Run as sudo" explicit action in terminal tabs; deterministic fill of `sudo <cmd>` prompts; confirmation dialog naming host + command. GUI toggle for the flag. | low (explicit user intent) |
-| 3 | Prompt-detection: anchored heuristics, suggest-first UX, then opt-in auto-fill with master switch + one-shot semantics. | medium — requires design sign-off on pattern list and choke point |
+| **2 (shipped)** | Anchored prompt detection (`[sudo] password …:` whole-line match) + auto-fill behind double opt-in: per-host flag AND `[security] sudo_autofill_enabled` master switch AND a present vault. Fill is injected straight to the SSH channel (never through input/parser/taps/events), capped at 3 fills/session with a 10 s interval; metadata-only logging. | medium — pattern list and choke point signed off here |
+| 3 (future) | "Run as sudo" explicit action in terminal tabs; deterministic fill of `sudo <cmd>` prompts; confirmation dialog naming host + command. GUI toggle for the flag. | low (explicit user intent) |
 
-Phase 1 deliberately contains zero runtime behavior: the flag is inert until the
-design review approves phases 2–3.
+Phase 1 deliberately contained zero runtime behavior. Phase 2 ships detection +
+auto-fill only behind explicit double opt-in; the default configuration fills
+nothing, ever.

@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use russh::ChannelMsg;
 use tokio::sync::mpsc;
 
+use crate::config::vault::SecretStore;
 use crate::event::CoreEvent;
 use crate::ssh::client::Host;
 use crate::ssh::identity;
@@ -25,6 +26,7 @@ use crate::ssh::password::{AskPassword, NoAnswer, Prompt};
 use crate::ssh::session::{
     connect_for_shell, forwards_agent, passphrase_required, Passwords, SshConnection,
 };
+use crate::ssh::sudo_autofill::{armed, SudoAutofill};
 use crate::utils::osc52::Osc52Scanner;
 
 /// Stable numeric identifier for a PTY session (mirrors [`crate::event::SessionId`]).
@@ -228,7 +230,7 @@ async fn open_shell(
 }
 
 /// Owns the russh channel for one session and multiplexes I/O until close/EOF.
-#[allow(clippy::too_many_arguments)] // additive raw-output sink (§3.6) is the 8th
+#[allow(clippy::too_many_arguments)] // additive sinks: raw output (§3.6) and sudo autofill (#59)
 async fn session_task(
     id: SessionId,
     host: Host,
@@ -239,6 +241,7 @@ async fn session_task(
     tx: mpsc::Sender<CoreEvent>,
     raw_output: Option<mpsc::Sender<(SessionId, Vec<u8>)>>,
     osc52_enabled: bool,
+    autofill: Option<(Arc<dyn SecretStore>, bool)>,
 ) {
     // Phase A/B: connect, authenticate — asking for a password in the tab when
     // the keys do not get in — and open the remote shell. Failures are reported
@@ -292,6 +295,17 @@ async fn session_task(
         }
     };
 
+    // Sudo auto-fill (issue #59, phase 2): armed only when a vault is wired, the
+    // global `[security]` master switch is on, AND the per-host `sudo_autofill`
+    // flag is set — any one missing means no scanning at all (design doc: either
+    // missing → no fill, ever).
+    let mut sudo_fill = match autofill {
+        Some((vault, master)) if armed(host.sudo_autofill, master, true) => {
+            Some(SudoAutofill::new(vault, host.name.clone()))
+        }
+        _ => None,
+    };
+
     // Phase C: pump loop (official russh interactive idiom). `wait` is the only
     // &mut method, so a single owning task can select over it and the control
     // receiver without aliasing.
@@ -304,6 +318,21 @@ async fn session_task(
                 // stdout and remote stderr both render in a real terminal.
                 Some(ChannelMsg::Data { data })
                 | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    // Sudo auto-fill (issue #59): scan the raw stream for an
+                    // anchored sudo challenge before either render path sees it.
+                    // The choke point yields fill bytes only when every gate
+                    // passed; they go straight to the channel — never through
+                    // Ctrl::Input, the parser, the raw tap or any event — so the
+                    // credential reaches no capture surface and is never logged.
+                    if let Some(fill) = &mut sudo_fill {
+                        if let Some(payload) = fill.on_output(&data) {
+                            let _ = channel.data(&payload[..]).await;
+                            tracing::debug!(
+                                session = id,
+                                "sudo autofill: stored credential sent to sudo prompt"
+                            );
+                        }
+                    }
                     // In GUI mode (`raw_output` is Some), xterm.js parses the raw stream
                     // directly — skip redundant vt100 parsing and avoid flooding the shared
                     // CoreEvent channel with unused `PtyOutput` notifications (Issue #169).
@@ -518,6 +547,12 @@ pub struct PtyManager {
     /// (#58). Off by default: the GUI front end handles those sequences inside
     /// xterm.js itself, so only the TUI opts in — from `[general] osc52_enabled`.
     osc52_enabled: bool,
+    /// Credential store consulted at sudo-autofill fill time (issue #59).
+    /// `None` keeps the whole feature inert: no scanning, no fills.
+    autofill_vault: Option<Arc<dyn SecretStore>>,
+    /// Global `[security] sudo_autofill_enabled` master switch (issue #59). The
+    /// per-host flag alone never arms a fill — either missing → no fill, ever.
+    autofill_master: bool,
 }
 
 impl PtyManager {
@@ -528,6 +563,8 @@ impl PtyManager {
             next_id: 1,
             raw_output: None,
             osc52_enabled: false,
+            autofill_vault: None,
+            autofill_master: false,
         }
     }
 
@@ -541,6 +578,8 @@ impl PtyManager {
             next_id: 1,
             raw_output: Some(raw_output),
             osc52_enabled: false,
+            autofill_vault: None,
+            autofill_master: false,
         }
     }
 
@@ -550,6 +589,22 @@ impl PtyManager {
     #[must_use]
     pub fn with_osc52(mut self, enabled: bool) -> Self {
         self.osc52_enabled = enabled;
+        self
+    }
+
+    /// Wires sudo auto-fill (issue #59, phase 2): `vault` is the secret store
+    /// consulted at fill time and `master_enabled` the global `[security]`
+    /// switch. A session only scans for sudo prompts when the vault **and** the
+    /// master switch are present **and** the host carries `sudo_autofill = true`;
+    /// otherwise every path stays byte-for-byte unchanged (feature inert).
+    #[must_use]
+    pub fn with_sudo_autofill(
+        mut self,
+        vault: Option<Arc<dyn SecretStore>>,
+        master_enabled: bool,
+    ) -> Self {
+        self.autofill_vault = vault;
+        self.autofill_master = master_enabled;
         self
     }
 
@@ -572,6 +627,10 @@ impl PtyManager {
         self.next_id += 1;
         let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 1000)));
         let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let autofill = self
+            .autofill_vault
+            .as_ref()
+            .map(|vault| (Arc::clone(vault), self.autofill_master));
         tokio::spawn(session_task(
             id,
             host.clone(),
@@ -582,6 +641,7 @@ impl PtyManager {
             tx,
             self.raw_output.clone(),
             self.osc52_enabled,
+            autofill,
         ));
         self.sessions.push(PtySession {
             id,
@@ -733,6 +793,28 @@ mod tests {
     fn with_raw_output_installs_the_tap() {
         let (raw_tx, _raw_rx) = mpsc::channel::<(SessionId, Vec<u8>)>(1);
         assert!(PtyManager::with_raw_output(raw_tx).raw_output.is_some());
+    }
+
+    // --- #59 sudo auto-fill wiring -----------------------------------------
+
+    #[test]
+    fn sudo_autofill_is_inert_unless_explicitly_wired() {
+        // Default construction (TUI, GUI, tests) must never scan or fill.
+        let mgr = PtyManager::new();
+        assert!(mgr.autofill_vault.is_none());
+        assert!(!mgr.autofill_master);
+        assert!(PtyManager::with_raw_output(mpsc::channel(1).0)
+            .autofill_vault
+            .is_none());
+    }
+
+    #[test]
+    fn with_sudo_autofill_stores_the_vault_and_switch() {
+        use crate::config::vault::MemoryStore;
+        let vault: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+        let mgr = PtyManager::new().with_sudo_autofill(Some(Arc::clone(&vault)), true);
+        assert!(mgr.autofill_vault.is_some());
+        assert!(mgr.autofill_master);
     }
 
     #[tokio::test]

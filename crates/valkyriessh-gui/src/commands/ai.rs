@@ -6,7 +6,7 @@
 //! disabled or unconfigured (#17's typed-error obligation).
 
 use valkyriessh_core::ai::{
-    endpoint_is_loopback, privacy_warning, provider_for, CHAT_SYSTEM_PROMPT,
+    endpoint_is_loopback, privacy_warning, provider_for, redact, CHAT_SYSTEM_PROMPT,
 };
 use valkyriessh_core::config::app_config::{load_app_config, AiConfig};
 
@@ -43,8 +43,11 @@ pub async fn chat_with_config(
         ));
     }
     let provider = provider_for(config).map_err(AiCommandError::from)?;
+    // Enforce privacy at the backend boundary; frontend callers must never be
+    // able to bypass redaction by invoking ai_chat directly.
+    let safe_message = redact(message);
     let reply = provider
-        .chat(CHAT_SYSTEM_PROMPT, message)
+        .chat(CHAT_SYSTEM_PROMPT, &safe_message)
         .await
         .map_err(AiCommandError::from)?;
     Ok(AiChatDto {

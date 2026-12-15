@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dto::{
     ConnectionStatusDto, FileEntryDto, HostDto, KeySetupStepDto, MetricsDto, ServiceDto,
-    TransferProgressDto, TunnelStatusDto, UpdateInfoDto,
+    SyncFileMetaDto, TransferProgressDto, TunnelStatusDto, UpdateInfoDto,
 };
 
 /// Full host list broadcast. Emitted by `reload_hosts` after refreshing the
@@ -136,6 +136,22 @@ pub struct SftpOpDone {
 pub struct SftpDisconnected {
     pub session_id: u64,
     pub reason: String,
+}
+
+/// A bounded recursive remote scan finished (issue #11). `path` is the scanned root;
+/// `files` carries normalized relative paths (possibly nested); `truncated` says a
+/// depth/entry bound stopped the scan early; `cancelled` says [`SftpManager::cancel_scan`]
+/// stopped it; `error` reports an in-band failure that did not tear the session down.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpScanDone {
+    pub session_id: u64,
+    pub path: String,
+    pub files: Vec<SyncFileMetaDto>,
+    pub truncated: bool,
+    pub cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Preview bytes for a remote file (tech-gui.md §4.3). Stamped with `sessionId`; the

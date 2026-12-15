@@ -848,6 +848,20 @@ impl GuiState {
         }
     }
 
+    /// Signal a running recursive scan ([`SftpCommand::ScanDir`]) of this session to stop
+    /// at its next listing (issue #11); unknown ids are a no-op. The scan reports the
+    /// cancellation in-band via `sftp-scan-done`.
+    pub fn cancel_scan(&self, session_id: SessionId) {
+        if let Some(manager) = self
+            .sftp
+            .lock()
+            .expect("sftp lock poisoned")
+            .get(&session_id)
+        {
+            manager.cancel_scan();
+        }
+    }
+
     /// Allocate a transfer id owned by `session_id`, so its `FileTransferProgress`
     /// events route back to the right tab via `transfer_owner` (§3.4).
     pub fn next_transfer(&self, session_id: SessionId) -> TransferId {

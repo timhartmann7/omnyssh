@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use crate::dto::{FileEntryDto, TransferProgressDto, TunnelStatusDto};
+use crate::dto::{FileEntryDto, SyncFileMetaDto, TransferProgressDto, TunnelStatusDto};
 use crate::events;
 use crate::state::GuiState;
 use tauri::{AppHandle, Manager};
@@ -432,6 +432,7 @@ enum SftpOutbound {
     DirListed(events::SftpDirListed),
     OpDone(events::SftpOpDone),
     Disconnected(events::SftpDisconnected),
+    ScanDone(events::SftpScanDone),
     Preview(events::FilePreview),
     ContentReady(events::FileContentReady),
     ContentReadFailed(events::FileContentReadFailed),
@@ -446,6 +447,7 @@ impl SftpOutbound {
             SftpOutbound::DirListed(e) => e.emit(app),
             SftpOutbound::OpDone(e) => e.emit(app),
             SftpOutbound::Disconnected(e) => e.emit(app),
+            SftpOutbound::ScanDone(e) => e.emit(app),
             SftpOutbound::Preview(e) => e.emit(app),
             SftpOutbound::ContentReady(e) => e.emit(app),
             SftpOutbound::ContentReadFailed(e) => e.emit(app),
@@ -491,6 +493,28 @@ fn map_sftp_event(session_id: SessionId, event: CoreEvent) -> Option<SftpOutboun
         CoreEvent::SftpDisconnected { reason } => {
             SftpOutbound::Disconnected(events::SftpDisconnected { session_id, reason })
         }
+        CoreEvent::SftpScanDone {
+            path,
+            files,
+            truncated,
+            cancelled,
+            error,
+        } => SftpOutbound::ScanDone(events::SftpScanDone {
+            session_id,
+            path,
+            files: files
+                .into_iter()
+                .map(|f| SyncFileMetaDto {
+                    relative_path: f.relative_path,
+                    size: f.size,
+                    mtime: f.mtime,
+                    hash: f.hash,
+                })
+                .collect(),
+            truncated,
+            cancelled,
+            error,
+        }),
         CoreEvent::FilePreviewReady { path, content } => {
             SftpOutbound::Preview(events::FilePreview {
                 session_id,

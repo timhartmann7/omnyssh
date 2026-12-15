@@ -1343,6 +1343,25 @@ impl App {
                 self.request_preview_for_active();
             }
 
+            CoreEvent::SftpScanDone {
+                path,
+                files,
+                truncated,
+                cancelled,
+                error,
+            } => {
+                // Recursive scans feed the GUI's SFTP sync dialog only (issue #11);
+                // the TUI has no sync UI, so this is logged and dropped.
+                tracing::debug!(
+                    path = %path,
+                    files = files.len(),
+                    truncated,
+                    cancelled,
+                    error = ?error,
+                    "remote scan finished"
+                );
+            }
+
             CoreEvent::LocalDirListed { path, entries } => {
                 let lp = &mut self.view.file_manager.local;
                 lp.cwd = path;

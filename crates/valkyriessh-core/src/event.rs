@@ -128,6 +128,16 @@ pub enum CoreEvent {
     },
     /// SFTP session closed or failed.
     SftpDisconnected { reason: String },
+    /// Bounded recursive remote scan finished (issue #11). `files` carry root-relative
+    /// paths; `truncated`/`cancelled` say why the tree may be incomplete; `error` is set
+    /// when the scan could not run at all.
+    SftpScanDone {
+        path: String,
+        files: Vec<crate::ssh::sftp_sync::SyncFileMeta>,
+        truncated: bool,
+        cancelled: bool,
+        error: Option<String>,
+    },
     /// Preview bytes available for a file.
     FilePreviewReady { path: String, content: String },
     /// Full remote file body for the in-app editor (size-capped in core).

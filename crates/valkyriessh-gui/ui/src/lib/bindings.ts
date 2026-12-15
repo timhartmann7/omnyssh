@@ -281,6 +281,19 @@ async sftpList(sessionId: number, path: string) : Promise<Result<null, CommandEr
 }
 },
 /**
+ * Recursively scan a remote directory within hard depth/entry bounds (issue #11);
+ * the result arrives as `sftp-scan-done`. A failed or cancelled scan is reported
+ * in-band and does not tear the session down.
+ */
+async sftpScanDir(sessionId: number, path: string) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_scan_dir", { sessionId, path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Upload a local file or folder to a remote path (tech-gui.md §4.2). Allocates a
  * transfer id owned by this session so `transfer-progress` routes back to the tab
  * (§3.4).
@@ -314,6 +327,18 @@ async sftpDownload(sessionId: number, local: string, remote: string) : Promise<R
 async sftpCancel(sessionId: number) : Promise<Result<null, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sftp_cancel", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Signal a running recursive scan of this session to stop at its next listing
+ * (issue #11). The scan reports the cancellation in-band via `sftp-scan-done`.
+ */
+async sftpCancelScan(sessionId: number) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sftp_cancel_scan", { sessionId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -510,6 +535,20 @@ async sftpClose(sessionId: number) : Promise<Result<null, CommandError>> {
 async listLocalDir(path: string) : Promise<Result<FileEntryDto[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_local_dir", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Recursively scan a local directory within hard depth/entry bounds (issue #11),
+ * with content hashes for exact comparison. Returns directly off the async worker —
+ * the GUI never emits an event for it (§4.3). Symlinks and unreadable entries are
+ * skipped; the scan never fails wholesale on one bad entry.
+ */
+async scanLocalDirRecursive(path: string) : Promise<Result<SyncFileMetaDto[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("scan_local_dir_recursive", { path }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -884,9 +923,9 @@ async fetchSystemdJournal(hostName: string, unitName: string, lines: number, pri
     else return { status: "error", error: e  as any };
 }
 },
-async sftpPlanSync(direction: string, localRoot: string, remoteRoot: string, localFiles: SyncFileInputDto[], remoteFiles: SyncFileInputDto[]) : Promise<Result<SyncPlanDto, CommandError>> {
+async sftpPlanSync(direction: string, localRoot: string, remoteRoot: string, localFiles: SyncFileInputDto[], remoteFiles: SyncFileInputDto[], compareHashes: boolean | null) : Promise<Result<SyncPlanDto, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("sftp_plan_sync", { direction, localRoot, remoteRoot, localFiles, remoteFiles }) };
+    return { status: "ok", data: await TAURI_INVOKE("sftp_plan_sync", { direction, localRoot, remoteRoot, localFiles, remoteFiles, compareHashes }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1058,6 +1097,7 @@ sftpConnected: SftpConnected,
 sftpDirListed: SftpDirListed,
 sftpDisconnected: SftpDisconnected,
 sftpOpDone: SftpOpDone,
+sftpScanDone: SftpScanDone,
 snippetOutput: SnippetOutput,
 snippetResult: SnippetResult,
 terminalExited: TerminalExited,
@@ -1087,6 +1127,7 @@ sftpConnected: "sftp-connected",
 sftpDirListed: "sftp-dir-listed",
 sftpDisconnected: "sftp-disconnected",
 sftpOpDone: "sftp-op-done",
+sftpScanDone: "sftp-scan-done",
 snippetOutput: "snippet-output",
 snippetResult: "snippet-result",
 terminalExited: "terminal-exited",
@@ -1403,6 +1444,13 @@ export type SftpDisconnected = { sessionId: number; reason: string }
  */
 export type SftpOpDone = { sessionId: number; ok: boolean; error?: string | null; transferId?: number | null }
 /**
+ * A bounded recursive remote scan finished (issue #11). `path` is the scanned root;
+ * `files` carries normalized relative paths (possibly nested); `truncated` says a
+ * depth/entry bound stopped the scan early; `cancelled` says [`SftpManager::cancel_scan`]
+ * stopped it; `error` reports an in-band failure that did not tear the session down.
+ */
+export type SftpScanDone = { sessionId: number; path: string; files: SyncFileMetaDto[]; truncated: boolean; cancelled: boolean; error?: string | null }
+/**
  * A saved command snippet as the frontend sees it (tech-gui.md §4.1). Crosses the
  * boundary both ways — outbound for `list_snippets`, inbound for `save_snippet` —
  * so it derives `Deserialize` too. Optional fields are omitted when absent, matching
@@ -1445,7 +1493,19 @@ summary: string;
  */
 isConflict: boolean }
 export type SyncEntryDto = { relativePath: string; kind: string; sourceSize: number | null; targetSize: number | null; sourceMtime: number | null; targetMtime: number | null }
-export type SyncFileInputDto = { relativePath: string; size: number; mtime?: number | null }
+export type SyncFileInputDto = { relativePath: string; size: number; mtime?: number | null; 
+/**
+ * Content hash (hex) when available; lets the planner compare content exactly
+ * instead of trusting mtime (issue #11 item c). Absent for flat listings.
+ */
+hash?: string | null }
+/**
+ * One file in a bounded recursive directory scan (issue #11). `relativePath` is the
+ * normalized forward-slash path relative to the scanned root (may nest); `mtime` is
+ * Unix seconds (`null` when unknown); `hash` is the hex content digest, present only
+ * when hashing was requested and the file is small enough.
+ */
+export type SyncFileMetaDto = { relativePath: string; size: number; mtime?: number | null; hash?: string | null }
 /**
  * Outcome of an applied import — reported to the user verbatim.
  */

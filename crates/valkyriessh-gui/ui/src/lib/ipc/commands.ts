@@ -596,13 +596,15 @@ export async function sftpPlanSync(
   remoteRoot: string,
   localFiles: SyncFileInputDto[],
   remoteFiles: SyncFileInputDto[],
+  compareHashes?: boolean | null,
 ): Promise<SyncPlanDto> {
   const res = await commands.sftpPlanSync(
     direction,
     localRoot,
     remoteRoot,
     localFiles,
-    remoteFiles
+    remoteFiles,
+    compareHashes ?? null
   );
   if (res.status === "error") throw new Error(res.error.message);
   return res.data;

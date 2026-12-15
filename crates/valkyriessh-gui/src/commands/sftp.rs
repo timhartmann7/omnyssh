@@ -5,6 +5,7 @@
 //! emits `LocalDirListed` (§4.3).
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use tauri::Manager;
 use tauri::{AppHandle, State};
 use tokio::sync::mpsc;
@@ -15,11 +16,12 @@ use valkyriessh_core::ssh::sftp::{
     list_local_dir as core_list_local_dir, local_roots,
     preview_local_file as core_preview_local_file, SftpCommand, SftpManager,
 };
+use valkyriessh_core::ssh::sftp_sync::{scan_local_dir, ScanLimits};
 use valkyriessh_core::ssh::transfer_queue::TransferDirection;
 
 use crate::bridge;
-use crate::dto::FileEntryDto;
 use crate::dto::TransferQueueItemDto;
+use crate::dto::{FileEntryDto, SyncFileMetaDto};
 use crate::error::CommandError;
 use crate::state::GuiState;
 
@@ -89,6 +91,23 @@ pub fn sftp_list(
     require_enqueued(
         state.send_sftp(session_id, SftpCommand::ListDir(path)),
         "list",
+    )?;
+    Ok(())
+}
+
+/// Recursively scan a remote directory within hard depth/entry bounds (issue #11);
+/// the result arrives as `sftp-scan-done`. A failed or cancelled scan is reported
+/// in-band and does not tear the session down.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_scan_dir(
+    state: State<'_, GuiState>,
+    session_id: u64,
+    path: String,
+) -> Result<(), CommandError> {
+    require_enqueued(
+        state.send_sftp(session_id, SftpCommand::ScanDir { path }),
+        "scan",
     )?;
     Ok(())
 }
@@ -386,6 +405,15 @@ pub fn sftp_cancel(state: State<'_, GuiState>, session_id: u64) -> Result<(), Co
     Ok(())
 }
 
+/// Signal a running recursive scan of this session to stop at its next listing
+/// (issue #11). The scan reports the cancellation in-band via `sftp-scan-done`.
+#[tauri::command]
+#[specta::specta]
+pub fn sftp_cancel_scan(state: State<'_, GuiState>, session_id: u64) -> Result<(), CommandError> {
+    state.cancel_scan(session_id);
+    Ok(())
+}
+
 /// Read a complete remote file for the in-app editor. The core enforces the
 /// 64 MiB editor cap and UTF-8 validation; the result arrives as `file-content-ready`.
 #[tauri::command]
@@ -437,6 +465,40 @@ pub async fn list_local_dir(path: String) -> Result<Vec<FileEntryDto>, CommandEr
         message: format!("{e:#}"),
     })?;
     Ok(entries.iter().map(FileEntryDto::from).collect())
+}
+
+/// Recursively scan a local directory within hard depth/entry bounds (issue #11),
+/// with content hashes for exact comparison. Returns directly off the async worker —
+/// the GUI never emits an event for it (§4.3). Symlinks and unreadable entries are
+/// skipped; the scan never fails wholesale on one bad entry.
+#[tauri::command]
+#[specta::specta]
+pub async fn scan_local_dir_recursive(path: String) -> Result<Vec<SyncFileMetaDto>, CommandError> {
+    let root = PathBuf::from(&path);
+    if !root.is_dir() {
+        return Err(CommandError {
+            message: format!("'{path}' is not a directory"),
+        });
+    }
+    // No cooperative cancel here: the scan runs to completion on its worker and the
+    // caps bound it; the remote scan's cancel flag lives in the session manager.
+    let outcome = tokio::task::spawn_blocking(move || {
+        scan_local_dir(&root, &ScanLimits::default(), true, &AtomicBool::new(false))
+    })
+    .await
+    .map_err(|e| CommandError {
+        message: format!("local scan failed: {e}"),
+    })?;
+    Ok(outcome
+        .files
+        .into_iter()
+        .map(|f| SyncFileMetaDto {
+            relative_path: f.relative_path,
+            size: f.size,
+            mtime: f.mtime,
+            hash: f.hash,
+        })
+        .collect())
 }
 
 /// The roots the local pane can switch to: every drive letter on Windows, `/`

@@ -8,7 +8,8 @@ use valkyriessh_core::ssh::containers::{
     self, ContainerAction, ContainerInfo, ContainerListResult, ContainerRuntime,
 };
 use valkyriessh_core::ssh::sftp_sync::{
-    build_sync_plan, SyncDirection, SyncEntry, SyncEntryKind, SyncFileMeta, SyncPlan,
+    build_sync_plan_with_options, SyncDirection, SyncEntry, SyncEntryKind, SyncFileMeta, SyncPlan,
+    SyncPlanOptions,
 };
 use valkyriessh_core::ssh::systemd::{self, SystemdAction, SystemdListResult, SystemdUnit};
 
@@ -259,6 +260,10 @@ pub struct SyncFileInputDto {
     pub size: u64,
     #[serde(default)]
     pub mtime: Option<i64>,
+    /// Content hash (hex) when available; lets the planner compare content exactly
+    /// instead of trusting mtime (issue #11 item c). Absent for flat listings.
+    #[serde(default)]
+    pub hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -333,6 +338,7 @@ pub fn sftp_plan_sync(
     remote_root: String,
     local_files: Vec<SyncFileInputDto>,
     remote_files: Vec<SyncFileInputDto>,
+    compare_hashes: Option<bool>,
 ) -> Result<SyncPlanDto, CommandError> {
     let dir = match direction.as_str() {
         "localToRemote" => SyncDirection::LocalToRemote,
@@ -349,6 +355,7 @@ pub fn sftp_plan_sync(
             relative_path: f.relative_path,
             size: f.size,
             mtime: f.mtime,
+            hash: f.hash,
         })
         .collect();
     let remote: Vec<SyncFileMeta> = remote_files
@@ -357,7 +364,16 @@ pub fn sftp_plan_sync(
             relative_path: f.relative_path,
             size: f.size,
             mtime: f.mtime,
+            hash: f.hash,
         })
         .collect();
-    Ok(build_sync_plan(dir, local_root, remote_root, &local, &remote, 2).into())
+    // Hash comparison is opt-in: it only changes verdicts when BOTH sides carry a
+    // hash, so flat listings (hash absent) keep the size/mtime behaviour exactly.
+    let options = SyncPlanOptions {
+        compare_hashes: compare_hashes.unwrap_or(false),
+    };
+    Ok(
+        build_sync_plan_with_options(dir, local_root, remote_root, &local, &remote, 2, options)
+            .into(),
+    )
 }

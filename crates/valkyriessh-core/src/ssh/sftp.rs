@@ -10,7 +10,7 @@ use async_recursion::async_recursion;
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use crate::event::{CoreEvent, TransferId};
 use crate::ssh::client::Host;
 use crate::ssh::password::Prompter;
 use crate::ssh::session::{Passwords, SshSession};
+use crate::ssh::sftp_sync::{ScanLimits, SyncFileMeta};
 
 /// How long the SFTP channel and subsystem may take once logged in.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -128,6 +129,12 @@ pub enum SftpCommand {
     ReadFile(String),
     /// Write the in-app editor buffer to a remote file.
     WriteFile { path: String, content: String },
+    /// Recursively scan a remote directory within hard depth/entry bounds and report
+    /// via [`CoreEvent::SftpScanDone`]. Only files are reported, with paths relative
+    /// to the scanned root; directories themselves are never entries. Bounds exceeded
+    /// or an unreadable directory mark the outcome `truncated`, and
+    /// [`SftpManager::cancel_scan`] stops the scan at its next listing (`cancelled`).
+    ScanDir { path: String },
     /// Shut down the task gracefully.
     Disconnect,
 }
@@ -149,6 +156,9 @@ pub struct SftpManager {
     /// Shared with the task rather than queued: the transfer to stop holds the queue
     /// until it ends.
     cancels: Arc<Cancels>,
+    /// Scan-cancel flag shared with the task, outside the serial command queue so a
+    /// running scan can be stopped even while it blocks the actor (issue #11).
+    scan_cancel: Arc<AtomicBool>,
 }
 
 impl SftpManager {
@@ -184,6 +194,7 @@ impl SftpManager {
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<Queued>(64);
         let cancels = Arc::new(Cancels::default());
+        let scan_cancel = Arc::new(AtomicBool::new(false));
         let host_name = host.name.clone();
 
         // `session` and `sftp` are owned by this async block.  If the task
@@ -191,21 +202,38 @@ impl SftpManager {
         // panic propagates to tokio — the TCP connection is therefore always
         // released even in the panic path.  No explicit catch_unwind needed.
         let task_cancels = Arc::clone(&cancels);
+        let task_scan_cancel = Arc::clone(&scan_cancel);
         tokio::spawn(async move {
             let _ = event_tx
                 .send(CoreEvent::SftpConnected {
                     host_name: host_name.clone(),
                 })
                 .await;
-            sftp_task_loop(session, sftp, cmd_rx, event_tx.clone(), task_cancels).await;
+            sftp_task_loop(
+                session,
+                sftp,
+                cmd_rx,
+                event_tx.clone(),
+                task_cancels,
+                task_scan_cancel,
+            )
+            .await;
             tracing::info!("SFTP task for '{}' exited", host_name);
         });
 
-        Ok(Self { cmd_tx, cancels })
+        Ok(Self {
+            cmd_tx,
+            cancels,
+            scan_cancel,
+        })
     }
 
     /// Enqueues a command (fire-and-forget). Silently drops if the task exited.
     pub fn send(&self, cmd: SftpCommand) -> bool {
+        if matches!(cmd, SftpCommand::ScanDir { .. }) {
+            // A cancel left over from an earlier scan must not stop this one.
+            self.scan_cancel.store(false, Ordering::Relaxed);
+        }
         let cmd = match cmd {
             SftpCommand::CancelTransfer { transfer_id } => {
                 self.cancels.cancel_transfer(transfer_id);
@@ -240,6 +268,13 @@ impl SftpManager {
     /// whose error says it was cancelled.
     pub fn cancel(&self) {
         self.cancels.bump();
+    }
+
+    /// Signals a running [`SftpCommand::ScanDir`] to stop at its next listing. The flag
+    /// lives outside the serial command queue, so this always gets through — even while
+    /// the scan itself blocks the actor (issue #11). A subsequent `ScanDir` resets it.
+    pub fn cancel_scan(&self) {
+        self.scan_cancel.store(true, Ordering::Relaxed);
     }
 
     /// Cancels the transfers, sends [`SftpCommand::Disconnect`] and drops the sender.
@@ -294,6 +329,96 @@ async fn scan_remote_tree(
     }
 
     Ok(entries)
+}
+
+/// Files collected by a bounded recursive remote scan (issue #11).
+#[derive(Debug, Clone)]
+pub struct RemoteScanOutcome {
+    /// The scanned root directory.
+    pub path: String,
+    /// Collected files sorted by relative path (forward slashes, no leading slash);
+    /// directories are never entries. Hashes are always `None` until remote hashing exists.
+    pub files: Vec<SyncFileMeta>,
+    /// True when the depth or entry cap — or an unreadable directory — stopped more
+    /// collection.
+    pub truncated: bool,
+    /// True when [`SftpManager::cancel_scan`] stopped the scan early.
+    pub cancelled: bool,
+}
+
+/// Recursively scans a remote directory within hard depth/entry bounds, checking the
+/// shared cancel flag between listings (issue #11). An unreadable directory is skipped
+/// and marks the outcome truncated so one bad entry cannot fail the whole scan.
+async fn do_scan_dir(
+    sftp: &russh_sftp::client::SftpSession,
+    root: &str,
+    limits: &ScanLimits,
+    cancel_scan: &AtomicBool,
+) -> anyhow::Result<RemoteScanOutcome> {
+    let mut files: Vec<SyncFileMeta> = Vec::new();
+    let mut truncated = false;
+    // Stack of (directory, depth). Depth 0 is the root itself.
+    let mut stack: Vec<(String, usize)> = vec![(root.to_string(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if cancel_scan.load(Ordering::Relaxed) {
+            return Ok(RemoteScanOutcome {
+                path: root.to_string(),
+                files,
+                truncated: true,
+                cancelled: true,
+            });
+        }
+
+        let listing = match do_list_dir(sftp, &dir).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                tracing::warn!("SFTP scan skipped '{dir}': {e:#}");
+                truncated = true;
+                continue;
+            }
+        };
+
+        for entry in listing {
+            if entry.name == "." || entry.name == ".." || entry.name.is_empty() {
+                continue;
+            }
+            if entry.is_dir {
+                if depth >= limits.max_depth {
+                    truncated = true;
+                    continue; // never descend past the cap
+                }
+                stack.push((entry.path.clone(), depth + 1));
+                continue; // directories are not scan targets
+            }
+            if files.len() >= limits.max_entries {
+                truncated = true;
+                break;
+            }
+            let relative = entry
+                .path
+                .strip_prefix(root)
+                .unwrap_or(&entry.path)
+                .trim_start_matches('/');
+            if relative.is_empty() {
+                continue;
+            }
+            files.push(SyncFileMeta {
+                relative_path: relative.to_string(),
+                size: entry.size,
+                mtime: entry.modified,
+                hash: None,
+            });
+        }
+    }
+
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(RemoteScanOutcome {
+        path: root.to_string(),
+        files,
+        truncated,
+        cancelled: false,
+    })
 }
 
 /// Deletes a remote file or directory tree, reporting progress and honoring cancellation.
@@ -433,6 +558,7 @@ async fn sftp_task_loop(
     mut cmd_rx: mpsc::Receiver<Queued>,
     event_tx: mpsc::Sender<CoreEvent>,
     cancels: Arc<Cancels>,
+    scan_cancel: Arc<AtomicBool>,
 ) {
     while let Some((sent, cmd)) = cmd_rx.recv().await {
         let transfer_id = match &cmd {
@@ -463,6 +589,28 @@ async fn sftp_task_loop(
                         .await;
                 }
             },
+
+            SftpCommand::ScanDir { path } => {
+                // A scan failure must not tear down the session; report it in-band.
+                let event =
+                    match do_scan_dir(&sftp, &path, &ScanLimits::default(), &scan_cancel).await {
+                        Ok(outcome) => CoreEvent::SftpScanDone {
+                            path: outcome.path,
+                            files: outcome.files,
+                            truncated: outcome.truncated,
+                            cancelled: outcome.cancelled,
+                            error: None,
+                        },
+                        Err(e) => CoreEvent::SftpScanDone {
+                            path,
+                            files: Vec::new(),
+                            truncated: false,
+                            cancelled: scan_cancel.load(Ordering::Relaxed),
+                            error: Some(format!("{e:#}")),
+                        },
+                    };
+                let _ = event_tx.send(event).await;
+            }
 
             SftpCommand::Download {
                 remote,
@@ -1613,6 +1761,10 @@ async fn do_upload(
             1,
         )
         .await;
+        // A nested relative path (a sync upload, issue #11) lands below directories the
+        // server may not have: `CREATE|TRUNCATE|WRITE` fails when a parent is missing,
+        // so create the remote ancestors on demand before opening the file.
+        ensure_remote_parents(sftp, remote, mode).await?;
         let result = upload_file(local, sftp, remote, mode, &mut progress, cancel).await;
         if result.is_ok() {
             progress.finish_file().await;
@@ -1652,6 +1804,45 @@ async fn do_upload(
         }
     }
     skipped.into_result()
+}
+
+/// The ancestor directories of `path`, shallowest first, excluding the root that
+/// always exists and `path` itself. Pure path math so it is unit-testable without a
+/// live server: `/a/b/c.txt` yields `["/a", "/a/b"]`; a bare name or a root-only path
+/// yields nothing (issue #11 nested sync uploads).
+fn remote_parent_ancestors(path: &str) -> Vec<String> {
+    // Remote paths are always POSIX-style: split on '/' by hand so the walk is identical
+    // on every platform (std::path would parse "C:\..." style prefixes differently on
+    // Windows). The last component is the file itself, not a directory to create.
+    let trimmed = path.trim_start_matches('/');
+    let mut parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return Vec::new(); // root-only or bare name — nothing to create
+    }
+    parts.pop(); // the file itself
+    let mut ancestors: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for part in parts {
+        current.push('/');
+        current.push_str(part);
+        ancestors.push(current.clone());
+    }
+    ancestors
+}
+
+/// Creates every missing ancestor directory of the remote `path` (issue #11), so a
+/// nested relative-path upload finds its parents. Idempotent: [`create_remote_dir`]
+/// merges into an existing folder, and a server that refuses to set modes still gets
+/// the folder. The walk is shallowest-first so each parent exists before its child.
+async fn ensure_remote_parents(
+    sftp: &russh_sftp::client::SftpSession,
+    path: &str,
+    mode: Option<u32>,
+) -> anyhow::Result<()> {
+    for ancestor in remote_parent_ancestors(path) {
+        create_remote_dir(sftp, &ancestor, mode).await?;
+    }
+    Ok(())
 }
 
 /// Creates the remote folder `path`, or merges into the one there. A new folder gets
@@ -2272,6 +2463,7 @@ mod tests {
         let manager = SftpManager {
             cmd_tx,
             cancels: Arc::default(),
+            scan_cancel: Arc::default(),
         };
         let cancels = Arc::clone(&manager.cancels);
         let cancelled = |sent| {
@@ -2887,6 +3079,29 @@ mod tests {
         assert!(check_paths("/tmp/a", "/srv/a").is_ok());
         assert!(check_paths("/tmp/../etc/a", "/srv/a").is_err());
         assert!(check_paths("/tmp/a", "/srv/a\0").is_err());
+    }
+
+    #[test]
+    fn remote_parent_ancestors_walks_shallowest_first() {
+        // Nested relative path (issue #11): every parent except the file itself.
+        assert_eq!(
+            remote_parent_ancestors("/srv/data/a/b/c.txt"),
+            vec![
+                "/srv".to_string(),
+                "/srv/data".into(),
+                "/srv/data/a".into(),
+                "/srv/data/a/b".into()
+            ]
+        );
+        // A bare name lands in the current directory — nothing to create.
+        assert!(remote_parent_ancestors("c.txt").is_empty());
+        // One level down: only the containing directory.
+        assert_eq!(
+            remote_parent_ancestors("/srv/c.txt"),
+            vec!["/srv".to_string()]
+        );
+        // A root-only path has no ancestors beyond the root that exists.
+        assert!(remote_parent_ancestors("/").is_empty());
     }
 
     #[test]

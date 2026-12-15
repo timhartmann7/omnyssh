@@ -344,6 +344,21 @@ pub struct FileEntryDto {
     pub modified: Option<i64>,
 }
 
+/// One file in a bounded recursive directory scan (issue #11). `relativePath` is the
+/// normalized forward-slash path relative to the scanned root (may nest); `mtime` is
+/// Unix seconds (`null` when unknown); `hash` is the hex content digest, present only
+/// when hashing was requested and the file is small enough.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFileMetaDto {
+    pub relative_path: String,
+    pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
+
 /// Live progress for one SFTP upload/download (tech-gui.md §4.1). The GUI allocates
 /// `transferId` when it issues the transfer and resolves its owning `sessionId` via
 /// `transfer_owner` (§3.4); `done`/`total` are byte counts (`total` is `0` when the

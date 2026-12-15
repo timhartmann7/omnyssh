@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use valkyriessh_core::ai::{AiError, Capabilities};
-use valkyriessh_core::config::app_config::{GeneralConfig, UpdateConfig};
+use valkyriessh_core::config::app_config::{ConfirmationsConfig, GeneralConfig, UpdateConfig};
 use valkyriessh_core::config::snippets::{Snippet, SnippetScope};
 use valkyriessh_core::event::{
     DetectedService, MetricValue, Metrics, ProcessInfo, ServiceKind, ServiceMetric,
@@ -374,6 +374,14 @@ pub struct UpdateConfigDto {
     pub skip_version: String,
 }
 
+/// Confirmation preferences (issue 141), mirrors core `ConfirmationsConfig`. Outbound
+/// for the settings screen, inbound for `save_confirmations_config`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmationsConfigDto {
+    pub confirm_close_tab: bool,
+}
+
 /// One step of the auto key-setup flow, for the progress view (tech-gui.md §4.2/§4.3).
 /// `index` is 1-based (`1..=total`); `description` is the core's human-readable label.
 /// Maps from the core `KeySetupStep`.
@@ -690,6 +698,22 @@ impl From<UpdateConfigDto> for UpdateConfig {
         Self {
             check_on_startup: dto.check_on_startup,
             skip_version: dto.skip_version,
+        }
+    }
+}
+
+impl From<&ConfirmationsConfig> for ConfirmationsConfigDto {
+    fn from(config: &ConfirmationsConfig) -> Self {
+        Self {
+            confirm_close_tab: config.confirm_close_tab,
+        }
+    }
+}
+
+impl From<ConfirmationsConfigDto> for ConfirmationsConfig {
+    fn from(dto: ConfirmationsConfigDto) -> Self {
+        Self {
+            confirm_close_tab: dto.confirm_close_tab,
         }
     }
 }
@@ -1311,6 +1335,22 @@ mod tests {
         let back: UpdateConfig = dto.into();
         assert!(!back.check_on_startup);
         assert_eq!(back.skip_version, "1.2.3");
+    }
+
+    #[test]
+    fn confirmations_config_dto_round_trips_through_core() {
+        // Issue 141: the settings screen edits this and `save_confirmations_config`
+        // persists it; the round-trip must be lossless, camelCase on the wire.
+        let core = ConfirmationsConfig {
+            confirm_close_tab: false,
+        };
+        let dto = ConfirmationsConfigDto::from(&core);
+        assert!(!dto.confirm_close_tab);
+        let json = serde_json::to_string(&dto).expect("serialise ConfirmationsConfigDto");
+        assert_eq!(json, r#"{"confirmCloseTab":false}"#);
+
+        let back: ConfirmationsConfig = dto.into();
+        assert!(!back.confirm_close_tab);
     }
 
     #[test]

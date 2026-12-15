@@ -33,6 +33,8 @@
   } from '#lib/ipc/commands';
   import { installedVersion } from '#lib/ipc/appInfo';
   import { generalConfigStore } from '#lib/stores/generalConfig';
+  import { confirmationsStore } from '#lib/stores/confirmations';
+  import { saveConfirmationsConfig } from '#lib/ipc/commands';
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   const formatInterval = (secs: number): string => (secs < 60 ? `${secs}s` : `${secs / 60}m`);
@@ -64,10 +66,24 @@
       largeFileMb = config.largeFileMb;
       promptLargeFiles = config.promptLargeFiles;
       autoUploadExternal = config.autoUploadExternal;
+      await confirmationsStore.load();
     } catch (e) {
       lastError.set(message(e));
     }
   });
+
+  // Persist the close-tab confirmation preference immediately (issue 141).
+  async function toggleConfirmCloseTab(): Promise<void> {
+    const current = confirmationsStore.value;
+    if (!current) return;
+    const next = { ...current, confirmCloseTab: !current.confirmCloseTab };
+    try {
+      await saveConfirmationsConfig(next);
+      confirmationsStore.set(next);
+    } catch (e) {
+      lastError.set(message(e));
+    }
+  }
 
   // Persist immediately; revert the optimistic flip if the write fails. Read-modify-write
   // fresh rather than from the mount-time cache: the update banner may have written a
@@ -400,6 +416,20 @@ async function saveGeneral() {
           {/each}
         </div>
       </div>
+    </Surface>
+
+    <!-- Confirmations (issue 141): ask before a tab close cuts off live work. -->
+    <Surface class="p-5">
+      <h2 class="mb-3 text-sm font-semibold">Confirmations</h2>
+      {#if $confirmationsStore}
+        {@render traySwitch(
+          'Confirm before closing a tab',
+          'Ask first when closing a terminal tab with a live session.',
+          $confirmationsStore.confirmCloseTab,
+          true,
+          () => void toggleConfirmCloseTab()
+        )}
+      {/if}
     </Surface>
 
     <!-- Window: the tray keeps sessions and tunnels up with no window on screen. macOS

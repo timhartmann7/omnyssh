@@ -11,13 +11,13 @@ use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::mpsc;
 
 use valkyriessh_core::config::app_config::{
-    load_app_config, save_general_config as core_save_general_config,
-    save_update_config as core_save_update_config,
+    load_app_config, save_confirmations_config as core_save_confirmations_config,
+    save_general_config as core_save_general_config, save_update_config as core_save_update_config,
 };
 use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::update;
 
-use crate::dto::{GeneralConfigDto, UpdateConfigDto, UpdateInfoDto};
+use crate::dto::{ConfirmationsConfigDto, GeneralConfigDto, UpdateConfigDto, UpdateInfoDto};
 use crate::error::CommandError;
 
 /// Query GitHub for a newer release (tech-gui.md §4.2). `None` means up to date — the
@@ -111,6 +111,37 @@ pub async fn save_general_config(config: GeneralConfigDto) -> Result<(), Command
     let general = config.into();
 
     tauri::async_runtime::spawn_blocking(move || core_save_general_config(&general))
+        .await
+        .map_err(|e| CommandError {
+            message: format!("config save task failed: {e}"),
+        })?
+        .map_err(|e| CommandError {
+            message: e.to_string(),
+        })
+}
+
+/// Read the confirmation preferences (issue 141) from the shared config.
+#[tauri::command]
+#[specta::specta]
+pub async fn load_confirmations_config() -> Result<ConfirmationsConfigDto, CommandError> {
+    let config = tauri::async_runtime::spawn_blocking(|| load_app_config(None))
+        .await
+        .map_err(|e| CommandError {
+            message: format!("config load task failed: {e}"),
+        })?
+        .map_err(|e| CommandError {
+            message: e.to_string(),
+        })?;
+    Ok((&config.confirmations).into())
+}
+
+/// Persist the confirmation preferences to the shared config's `[confirmations]`
+/// section (issue 141). Writes off the async worker — parse + atomic write are blocking.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_confirmations_config(config: ConfirmationsConfigDto) -> Result<(), CommandError> {
+    let confirmations = config.into();
+    tauri::async_runtime::spawn_blocking(move || core_save_confirmations_config(&confirmations))
         .await
         .map_err(|e| CommandError {
             message: format!("config save task failed: {e}"),

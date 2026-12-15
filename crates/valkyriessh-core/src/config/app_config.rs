@@ -14,6 +14,7 @@ pub struct AppConfig {
     /// Optional local AI assistant (#17, Phase-2a). Disabled by default; the default
     /// endpoint is loopback-only. Nothing in this section starts automatically.
     pub ai: AiConfig,
+    pub confirmations: ConfirmationsConfig,
 }
 
 /// General / runtime settings.
@@ -134,6 +135,23 @@ pub struct KeybindingsConfig {
     /// Key to cycle terminal tabs / split panes.
     /// Default: `"Ctrl+N"`.
     pub next_tab: String,
+}
+
+/// Confirmation prompts before destructive UI actions (issue 141).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfirmationsConfig {
+    /// Ask before a tab close (the ⌘W chord or the sidebar/tab-bar ×) would end
+    /// a live terminal. Default: `true` — a stray chord must not kill a running job.
+    pub confirm_close_tab: bool,
+}
+
+impl Default for ConfirmationsConfig {
+    fn default() -> Self {
+        Self {
+            confirm_close_tab: true,
+        }
+    }
 }
 
 /// Auto SSH Key Setup configuration.
@@ -391,6 +409,16 @@ pub fn save_ai_config(ai: &AiConfig) -> anyhow::Result<()> {
     persist_config(move |config| config.ai = ai)
 }
 
+/// Saves the confirmation preferences to the config file's `[confirmations]`
+/// section (issue 141).
+///
+/// # Errors
+/// Returns an error if the config file cannot be written or parsed.
+pub fn save_confirmations_config(confirmations: &ConfirmationsConfig) -> anyhow::Result<()> {
+    let confirmations = confirmations.clone();
+    persist_config(move |config| config.confirmations = confirmations)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +563,31 @@ mod tests {
         let clamped = huge.sanitized();
         assert_eq!(clamped.timeout_secs, AiConfig::MAX_TIMEOUT_SECS);
         assert_eq!(clamped.max_output_tokens, AiConfig::MAX_OUTPUT_TOKENS);
+    }
+
+    /// Tab-close confirmation defaults to on (issue 141): a stray ⌘W must not kill a
+    /// live terminal without asking.
+    #[test]
+    fn confirmations_default_to_asking() {
+        let cfg = ConfirmationsConfig::default();
+        assert!(cfg.confirm_close_tab);
+    }
+
+    /// A config file written by an older release (no `[confirmations]` section) must
+    /// still parse, falling back to the default of asking.
+    #[test]
+    fn config_without_confirmations_section_parses() {
+        let cfg: AppConfig = toml::from_str("[ui]\ntheme = \"nord\"\n").unwrap();
+        assert!(cfg.confirmations.confirm_close_tab);
+    }
+
+    #[test]
+    fn confirmations_config_round_trips_through_toml() {
+        let mut cfg = AppConfig::default();
+        cfg.confirmations.confirm_close_tab = false;
+
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&serialized).unwrap();
+        assert!(!parsed.confirmations.confirm_close_tab);
     }
 }

@@ -1,0 +1,49 @@
+# Winget installer manifest for ValkyrieSSH (issue #64).
+# Schema: https://docs.microsoft.com/windows/package-manager/package/manifest
+#
+# Notes for whoever submits this to the winget-pkgs repo:
+#   - PackageIdentifier must stay `mwbreur.ValkyrieSSH` (Publisher.PackageName).
+#   - Version must match the latest git tag (v2.6.2 -> 2.6.2, no "v" prefix).
+#   - InstallerType is `nsis`: crates/valkyriessh-gui/tauri.conf.json lists
+#     "nsis" among bundle targets, and install.sh consumes the release asset
+#     `ValkyrieSSH-x86_64-setup.exe`.
+#   - InstallerSha256 must be filled in from the release's SHA256SUMS file
+#     (https://github.com/mwbreur/ValkyrieSSH/releases/download/v<version>/SHA256SUMS).
+#     `winget validate` / wingetcreate will reject the placeholder below.
+PackageIdentifier: mwbreur.ValkyrieSSH
+PackageVersion: 2.6.2
+PackageName: ValkyrieSSH
+PackageLocale: en-US
+Publisher: mwbreur
+PublisherUrl: https://github.com/mwbreur
+PublisherSupportUrl: https://github.com/mwbreur/ValkyrieSSH/issues
+PrivacyUrl: https://github.com/mwbreur/ValkyrieSSH/blob/main/SECURITY.md
+Author: Michiel (mwbreur)
+PackageUrl: https://github.com/mwbreur/ValkyrieSSH
+License: Apache-2.0
+LicenseUrl: https://github.com/mwbreur/ValkyrieSSH/blob/main/LICENSE
+ShortDescription: SSH dashboard, terminal, SFTP file manager and GPU telemetry for every server you manage.
+Description: >-
+  ValkyrieSSH is a native desktop app (Tauri) for managing fleets of SSH
+  servers: live dashboard with charts and systemd units, split-pane terminals,
+  two-panel SFTP with transfer queue and directory sync, snippets with
+  production safeguards, dynamic port forwarding, and an optional AI
+  troubleshooting assistant. Fork of OmnySSH maintained at
+  https://github.com/mwbreur/ValkyrieSSH. No account, no telemetry.
+Moniker: valkyruessh
+Tags:
+  - ssh
+  - terminal
+  - sftp
+  - dashboard
+  - sysadmin
+ReleaseNotes: https://github.com/mwbreur/ValkyrieSSH/blob/main/CHANGELOG.md
+ReleaseNotesUrl: https://github.com/mwbreur/ValkyrieSSH/releases/tag/v2.6.2
+Installers:
+  - Architecture: x64
+    InstallerType: nsis
+    InstallerUrl: https://github.com/mwbreur/ValkyrieSSH/releases/download/v2.6.2/ValkyrieSSH-x86_64-setup.exe
+    # TODO(submitter): replace with the sha256 of the release asset from SHA256SUMS.
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: installer
+ManifestVersion: 1.6.0

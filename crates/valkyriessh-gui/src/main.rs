@@ -47,6 +47,7 @@ use commands::update::{
     check_update, install_update, load_confirmations_config, load_general_config,
     load_update_config, save_confirmations_config, save_general_config, save_update_config,
 };
+use commands::update::{load_threshold_config, save_threshold_config};
 use commands::vault::{vault_create, vault_decline, vault_lock, vault_state, vault_unlock};
 
 use state::GuiState;
@@ -179,6 +180,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             save_general_config,
             load_confirmations_config,
             save_confirmations_config,
+            load_threshold_config,
+            save_threshold_config,
             list_containers,
             container_action,
             container_logs,
@@ -508,7 +511,7 @@ mod tests {
     }
 
     /// The retry exists for one case only: no page, not already retried, no renderer the
-    /// user chose. Everything else must launch exactly as it does today.
+    /// user himself must pick. Everything else must launch exactly as it does today.
     #[test]
     fn the_software_render_retry_fires_once_on_a_blank_launch() {
         assert!(should_retry_software_rendering(false, false, false));

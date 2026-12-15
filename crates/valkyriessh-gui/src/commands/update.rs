@@ -14,10 +14,15 @@ use valkyriessh_core::config::app_config::{
     load_app_config, save_confirmations_config as core_save_confirmations_config,
     save_general_config as core_save_general_config, save_update_config as core_save_update_config,
 };
+use valkyriessh_core::config::app_config::{
+    save_threshold_config as core_save_threshold_config, ThresholdConfig,
+};
 use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::update;
 
-use crate::dto::{ConfirmationsConfigDto, GeneralConfigDto, UpdateConfigDto, UpdateInfoDto};
+use crate::dto::{
+    ConfirmationsConfigDto, GeneralConfigDto, ThresholdConfigDto, UpdateConfigDto, UpdateInfoDto,
+};
 use crate::error::CommandError;
 
 /// Query GitHub for a newer release (tech-gui.md §4.2). `None` means up to date — the
@@ -133,6 +138,49 @@ pub async fn load_confirmations_config() -> Result<ConfirmationsConfigDto, Comma
             message: e.to_string(),
         })?;
     Ok((&config.confirmations).into())
+}
+
+/// Read the metric warning/critical thresholds (issue #53) from the shared config.
+#[tauri::command]
+#[specta::specta]
+pub async fn load_threshold_config() -> Result<ThresholdConfigDto, CommandError> {
+    let config = tauri::async_runtime::spawn_blocking(|| load_app_config(None))
+        .await
+        .map_err(|e| CommandError {
+            message: format!("config load task failed: {e}"),
+        })?
+        .map_err(|e| CommandError {
+            message: e.to_string(),
+        })?;
+    Ok((&config.thresholds).into())
+}
+
+/// Persist the metric warning/critical thresholds to the shared config's
+/// `[thresholds]` section (issue #53). Unlike the core load path, which sanitizes a
+/// hand-edited file, this validates so the settings screen surfaces the problem.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_threshold_config(config: ThresholdConfigDto) -> Result<(), CommandError> {
+    let thresholds = ThresholdConfig::from(config);
+    if !thresholds.is_valid() {
+        return Err(CommandError {
+            message: format!(
+                "Invalid thresholds: warn {}% and crit {}% must each be between {} and {}, with warn strictly below crit.",
+                thresholds.warn_percent,
+                thresholds.crit_percent,
+                ThresholdConfig::MIN_PERCENT,
+                ThresholdConfig::MAX_PERCENT
+            ),
+        });
+    }
+    tauri::async_runtime::spawn_blocking(move || core_save_threshold_config(&thresholds))
+        .await
+        .map_err(|e| CommandError {
+            message: format!("config save task failed: {e}"),
+        })?
+        .map_err(|e| CommandError {
+            message: e.to_string(),
+        })
 }
 
 /// Persist the confirmation preferences to the shared config's `[confirmations]`

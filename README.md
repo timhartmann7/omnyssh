@@ -46,6 +46,12 @@ The script detects your OS and architecture and installs the latest desktop buil
 
 No account, no login screen, no telemetry. The app opens with an empty dashboard and automatically reads your existing `~/.ssh/config` on macOS/Linux and `%USERPROFILE%\\.ssh\\config` on Windows — hosts behind a bastion (`ProxyJump`) and `LocalForward` / `DynamicForward` tunnels included.
 
+### Package managers
+
+- **Windows (winget, #64):** the installer manifest lives in `packaging/winget/mwbreur.ValkyrieSSH.yaml`. Once submitted to winget-pkgs: `winget install ValkyrieSSH`, updates via `winget upgrade`. The manifest pins the NSIS release asset (`ValkyrieSSH-x86_64-setup.exe`) and must have its SHA256 filled in from the release's `SHA256SUMS` before submission.
+- **Fedora (COPR, #65):** `packaging/fedora/valkyruessh.spec` builds the GUI from source for COPR (`dnf install valkyruessh-gui`, updates via `dnf upgrade`). See `packaging/fedora/README.md` for the copr-cli setup and build loop.
+- **Nix (#65):** `packaging/flake.nix` packages the Tauri GUI (the root `flake.nix` still covers the TUI): `nix build github:mwbreur/ValkyrieSSH/packaging` → `result/bin/valkyruessh`. The cargo hash is a placeholder until the first real build replaces it.
+
 ### Updating
 - **Desktop GUI:** Open **Settings → Check for updates** (or click the update banner when it appears) to download the latest installer directly from [Releases](https://github.com/mwbreur/ValkyrieSSH/releases/latest). On Windows, run the new `ValkyrieSSH-x86_64-setup.exe` over your existing install — your hosts, settings, thresholds, and saved tabs are preserved.
 - **macOS / Linux script:** Re-run `curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh | sh` (add `-s -- --tui` for TUI).
@@ -99,6 +105,9 @@ Both ship in the app. Switch from the sidebar.
 
 ### Small
 Around 130 MB of RAM with several sessions open, on a 20 MB download. Termius on the same machine, doing nothing, sat at 649 MB across nine processes. Full numbers in the [comparison](#comparison).
+
+### Portable mode (USB installs)
+Drop an empty marker file — `VSK-PORTRABLE.txt` or `Portable.dat` — next to the executable and ValkyrieSSH runs portable: all settings and state (`config.toml`, `hosts.toml`, `snippets.toml`, `vault.bin` and the rolling log) are stored beside the binary instead of in the platform config directories, so a USB stick carries your whole setup. Without the marker, nothing changes — files stay where they always were.
 
 ---
 
@@ -197,6 +206,8 @@ Full options, keybindings and config examples: `man valkyriessh`.
 **Synology: the terminal ends with "Permission denied, please try again." right after the password.** DSM gives a shell only to members of the administrators group, and only while Control Panel → Terminal & SNMP → Enable SSH service is on. Other accounts can still use SFTP.
 
 **Linux Wayland: titlebar looks foreign (GNOME) or its window buttons do nothing until maximized (KDE Plasma).** Fixed by the tao 0.36+ server-side-decoration update this app builds against — if you still see it, your build predates the fix. The app prints which display backend a launch got (`ValkyrieSSH: running on Wayland (…)`) to stderr; forcing XWayland (`GDK_BACKEND=x11 valkyriessh`) and the WebKit software-rendering switch are covered in [doc/linux-wayland.md](doc/linux-wayland.md).
+
+**GUI terminal: selecting across wrapped lines misjoins text or the highlight drifts after a window resize.** Upstream xterm.js defects (stale wrap flags on resized scrollback, ligature highlight under the WebGL renderer) — reprint the content after resizing, or use a ligature-free terminal font. Findings and workarounds: [doc/wrapped-line-selection.md](doc/wrapped-line-selection.md).
 
 ---
 

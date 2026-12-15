@@ -11,6 +11,7 @@
   import { clipboardPrefs } from '#lib/stores/clipboard';
   import { dashboardView } from '#lib/stores/dashboardView';
   import { metricThresholds } from '#lib/stores/metricThresholds';
+  import { thresholdsStore } from '#lib/stores/thresholds';
   import { alertPrefs } from '#lib/stores/metricAlerts';
   import { terminalFont } from '#lib/stores/terminalFont';
   import { workspaceLayout } from '#lib/stores/workspaceLayout';
@@ -36,6 +37,9 @@
     void clipboardPrefs.hydrate();
     void dashboardView.hydrate();
     void metricThresholds.hydrate();
+    // Global warning/critical levels (issue #53): retunes the shared-config fallback
+    // that per-host rules defer to; loads once, cached.
+    void thresholdsStore.load();
     void alertPrefs.hydrate();
     void terminalFont.hydrate();
     void workspaceLayout.hydrate();

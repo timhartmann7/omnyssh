@@ -25,6 +25,7 @@ use crate::ssh::password::{AskPassword, NoAnswer, Prompt};
 use crate::ssh::session::{
     connect_for_shell, forwards_agent, passphrase_required, Passwords, SshConnection,
 };
+use crate::utils::osc52::Osc52Scanner;
 
 /// Stable numeric identifier for a PTY session (mirrors [`crate::event::SessionId`]).
 pub type SessionId = u64;
@@ -60,17 +61,37 @@ struct PtySession {
     ctrl_tx: mpsc::UnboundedSender<Ctrl>,
 }
 
-/// Feeds bytes to the parser in 256-byte sub-chunks, releasing the lock between
-/// chunks so a large burst does not starve the render loop.
-fn feed_parser(parser: &Arc<Mutex<vt100::Parser>>, data: &[u8]) {
-    const CHUNK: usize = 256;
+/// Bytes fed to the parser per sub-chunk. Small so a render loop holding the
+/// parser lock for a snapshot is never kept waiting behind a whole burst.
+const FEED_CHUNK: usize = 256;
+/// Bytes parsed between cooperative yields to the scheduler (#56): the pump
+/// task stays cooperative inside one sustained flood (`du -k /`), so the render
+/// loop, control input and other sessions interleave instead of starving behind
+/// an endless read. No byte is ever skipped.
+const YIELD_EVERY_BYTES: usize = 8 * 1024;
+/// Bytes handed to the raw-output tap (GUI) per chunk (#56). Bounded so one
+/// burst becomes a sequence of frames the forwarder can pace, and the awaited
+/// send on the bounded tap channel is the backpressure against a slow webview.
+const RAW_CHUNK: usize = 32 * 1024;
+
+/// Feeds bytes to the parser in [`FEED_CHUNK`]-byte sub-chunks, releasing the
+/// lock between chunks so a large burst does not starve the render loop, and
+/// yielding to the scheduler every [`YIELD_EVERY_BYTES`] so a sustained flood
+/// cannot monopolise the task either. Purely additive flow control: every byte
+/// is processed, in order.
+async fn feed_parser(parser: &Arc<Mutex<vt100::Parser>>, data: &[u8]) {
     let mut off = 0;
     while off < data.len() {
-        let end = (off + CHUNK).min(data.len());
+        let end = (off + FEED_CHUNK).min(data.len());
         if let Ok(mut p) = parser.lock() {
             p.process(&data[off..end]);
         }
         off = end;
+        if off % YIELD_EVERY_BYTES == 0 || off >= data.len() {
+            // Cooperative yield only — no sleep: the pump stays as fast as the
+            // scheduler allows, but never runs unbounded between await points.
+            tokio::task::yield_now().await;
+        }
     }
 }
 
@@ -217,6 +238,7 @@ async fn session_task(
     mut ctrl_rx: mpsc::UnboundedReceiver<Ctrl>,
     tx: mpsc::Sender<CoreEvent>,
     raw_output: Option<mpsc::Sender<(SessionId, Vec<u8>)>>,
+    osc52_enabled: bool,
 ) {
     // Phase A/B: connect, authenticate — asking for a password in the tab when
     // the keys do not get in — and open the remote shell. Failures are reported
@@ -273,6 +295,9 @@ async fn session_task(
     // Phase C: pump loop (official russh interactive idiom). `wait` is the only
     // &mut method, so a single owning task can select over it and the control
     // receiver without aliasing.
+    // OSC 52 clipboard writes (#58): scanned on the TUI path only — in GUI mode
+    // xterm.js parses the raw stream in the webview and routes the copy itself.
+    let mut osc52 = Osc52Scanner::new();
     loop {
         tokio::select! {
             msg = channel.wait() => match msg {
@@ -283,11 +308,34 @@ async fn session_task(
                     // directly — skip redundant vt100 parsing and avoid flooding the shared
                     // CoreEvent channel with unused `PtyOutput` notifications (Issue #169).
                     if let Some(raw) = &raw_output {
-                        let _ = raw.send((id, data.to_vec())).await;
+                        // Issue #56: a burst is handed to the tap in bounded
+                        // [`RAW_CHUNK`]s with a cooperative yield between them. The
+                        // awaited send on the bounded channel *is* the backpressure:
+                        // a slow webview stalls this session's pump — never the
+                        // runtime or other sessions — and no byte is dropped. An
+                        // error means the forwarder is gone (app shutting down), so
+                        // stop rather than spin on a dead channel.
+                        for chunk in data.chunks(RAW_CHUNK) {
+                            if raw.send((id, chunk.to_vec())).await.is_err() {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
                     } else {
-                        feed_parser(&parser, &data);
+                        // Bounded chunks + scheduler yields keep the TUI render
+                        // loop and control input interleaved through a flood (#56).
+                        feed_parser(&parser, &data).await;
                         // Non-blocking redraw ping: never stall the PTY pump on a burst.
                         let _ = tx.try_send(CoreEvent::PtyOutput(id));
+                        if osc52_enabled {
+                            for text in osc52.feed(&data) {
+                                // Same no-stall rule as the redraw ping: a full channel
+                                // drops the copy rather than freezing the terminal.
+                                if let Err(e) = tx.try_send(CoreEvent::PtyOsc52Copy { text }) {
+                                    tracing::warn!("dropped OSC 52 clipboard write for session {id}: {e}");
+                                }
+                            }
+                        }
                     }
                 }
                 Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
@@ -341,7 +389,7 @@ impl InlinePrompt<'_> {
     }
 
     async fn print(&self, text: &str) {
-        feed_parser(self.parser, text.as_bytes());
+        feed_parser(self.parser, text.as_bytes()).await;
         let _ = self.tx.send(CoreEvent::PtyOutput(self.id)).await;
         if let Some(raw) = self.raw_output {
             let _ = raw.send((self.id, text.as_bytes().to_vec())).await;
@@ -466,6 +514,10 @@ pub struct PtyManager {
     /// existing parser feed + `PtyOutput` nudge. `None` for the TUI, whose path is
     /// byte-for-byte unchanged.
     raw_output: Option<mpsc::Sender<(SessionId, Vec<u8>)>>,
+    /// Whether session tasks scan output for OSC 52 clipboard-write sequences
+    /// (#58). Off by default: the GUI front end handles those sequences inside
+    /// xterm.js itself, so only the TUI opts in — from `[general] osc52_enabled`.
+    osc52_enabled: bool,
 }
 
 impl PtyManager {
@@ -475,6 +527,7 @@ impl PtyManager {
             sessions: Vec::new(),
             next_id: 1,
             raw_output: None,
+            osc52_enabled: false,
         }
     }
 
@@ -487,7 +540,17 @@ impl PtyManager {
             sessions: Vec::new(),
             next_id: 1,
             raw_output: Some(raw_output),
+            osc52_enabled: false,
         }
+    }
+
+    /// Enables OSC 52 clipboard-write scanning for every session this manager
+    /// opens (#58). The TUI sets this from `[general] osc52_enabled`; the GUI
+    /// leaves it off because xterm.js routes those sequences itself.
+    #[must_use]
+    pub fn with_osc52(mut self, enabled: bool) -> Self {
+        self.osc52_enabled = enabled;
+        self
     }
 
     /// Opens a new terminal tab for `host` and returns the assigned [`SessionId`].
@@ -518,6 +581,7 @@ impl PtyManager {
             ctrl_rx,
             tx,
             self.raw_output.clone(),
+            self.osc52_enabled,
         ));
         self.sessions.push(PtySession {
             id,
@@ -705,6 +769,42 @@ mod tests {
         let id = mgr.open(&Host::default(), 80, 24, dummy_tx()).unwrap();
         assert!(mgr.parser_for(id).is_some());
         assert!(mgr.parser_for(id + 1).is_none());
+    }
+
+    // --- #56 flow control ---------------------------------------------------
+
+    #[tokio::test]
+    async fn the_chunked_feed_parses_exactly_like_a_single_shot() {
+        // A sustained burst may be paced (bounded chunks + yields), but its
+        // result must be identical and no byte may be lost.
+        let data: Vec<u8> = (0..1000)
+            .flat_map(|i| format!("line {i:04}\n").into_bytes())
+            .collect();
+        assert!(
+            data.len() > YIELD_EVERY_BYTES,
+            "the burst must exercise the yields"
+        );
+
+        let chunked = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 1000)));
+        feed_parser(&chunked, &data).await;
+        let mut one_shot = vt100::Parser::new(24, 80, 1000);
+        one_shot.process(&data);
+        assert_eq!(
+            chunked.lock().unwrap().screen().contents(),
+            one_shot.screen().contents()
+        );
+    }
+
+    #[test]
+    fn the_raw_chunk_split_preserves_every_byte_in_order() {
+        // The GUI tap receives bursts as bounded RAW_CHUNK frames: every byte,
+        // in order, and no frame over the bound (except possibly a trailing one).
+        let data: Vec<u8> = (0..(3 * RAW_CHUNK + 17)).map(|i| (i % 251) as u8).collect();
+        let chunks: Vec<&[u8]> = data.chunks(RAW_CHUNK).collect();
+        assert_eq!(chunks.len(), 4);
+        assert!(chunks.iter().all(|c| c.len() <= RAW_CHUNK));
+        let joined: Vec<u8> = chunks.concat();
+        assert_eq!(joined, data);
     }
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {

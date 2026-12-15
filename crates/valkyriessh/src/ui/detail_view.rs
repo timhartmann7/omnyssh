@@ -15,8 +15,8 @@ use ratatui::{
 use crate::app::{
     dynamic_forwards_value, forwards_value, AppAction, AppState, SnippetPopup, ViewState,
 };
-use crate::ui::theme::threshold_color;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{threshold_color_with, Theme};
+use valkyriessh_core::config::app_config::ThresholdConfig;
 use valkyriessh_core::event::{DetectedService, Metrics, ServiceKind};
 use valkyriessh_core::ssh::client::{ConnectionStatus, MonitorMode};
 use valkyriessh_core::ssh::tunnel::TunnelStatus;
@@ -130,13 +130,13 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState)
     } else {
         None
     };
-    render_metrics_alerts(frame, sections[3], metrics, &view.theme);
+    render_metrics_alerts(frame, sections[3], metrics, &view.theme, &view.thresholds);
 
     // Separator
     render_separator(frame, sections[4], inner.width, &view.theme);
 
     // Top processes section
-    render_top_processes(frame, sections[5], metrics, &view.theme);
+    render_top_processes(frame, sections[5], metrics, &view.theme, &view.thresholds);
 
     // Separator
     render_separator(frame, sections[6], inner.width, &view.theme);
@@ -243,6 +243,17 @@ fn render_header(
         ]);
     }
 
+    // Multi-address entries (#60) show the addresses connect tries, in order.
+    if !host.addresses.is_empty() {
+        line2.spans.extend([
+            Span::styled("   Addresses: ", Style::default().fg(theme.text_secondary)),
+            Span::styled(
+                host.connect_candidates().join(", "),
+                Style::default().fg(theme.accent),
+            ),
+        ]);
+    }
+
     let header_text = vec![line1, line2];
     frame.render_widget(Paragraph::new(header_text), area);
 }
@@ -251,11 +262,23 @@ fn render_header(
 // Metrics
 // ---------------------------------------------------------------------------
 
-fn render_metrics_alerts(frame: &mut Frame, area: Rect, metrics: Option<&Metrics>, theme: &Theme) {
-    render_metrics_column(frame, area, metrics, theme);
+fn render_metrics_alerts(
+    frame: &mut Frame,
+    area: Rect,
+    metrics: Option<&Metrics>,
+    theme: &Theme,
+    thresholds: &ThresholdConfig,
+) {
+    render_metrics_column(frame, area, metrics, theme, thresholds);
 }
 
-fn render_metrics_column(frame: &mut Frame, area: Rect, metrics: Option<&Metrics>, theme: &Theme) {
+fn render_metrics_column(
+    frame: &mut Frame,
+    area: Rect,
+    metrics: Option<&Metrics>,
+    theme: &Theme,
+    thresholds: &ThresholdConfig,
+) {
     let mut lines = vec![Line::from(Span::styled(
         " METRICS",
         Style::default()
@@ -283,7 +306,7 @@ fn render_metrics_column(frame: &mut Frame, area: Rect, metrics: Option<&Metrics
             for _ in filled..bar_width {
                 bar.push('░');
             }
-            let color = threshold_color(cpu);
+            let color = threshold_color_with(cpu, thresholds);
             lines.push(Line::from(vec![
                 Span::styled(" CPU: ", Style::default().fg(theme.text_secondary)),
                 Span::styled(bar, Style::default().fg(color)),
@@ -306,7 +329,7 @@ fn render_metrics_column(frame: &mut Frame, area: Rect, metrics: Option<&Metrics
             for _ in filled..bar_width {
                 bar.push('░');
             }
-            let color = threshold_color(ram);
+            let color = threshold_color_with(ram, thresholds);
             lines.push(Line::from(vec![
                 Span::styled(" RAM: ", Style::default().fg(theme.text_secondary)),
                 Span::styled(bar, Style::default().fg(color)),
@@ -329,7 +352,7 @@ fn render_metrics_column(frame: &mut Frame, area: Rect, metrics: Option<&Metrics
             for _ in filled..bar_width {
                 bar.push('░');
             }
-            let color = threshold_color(disk);
+            let color = threshold_color_with(disk, thresholds);
             lines.push(Line::from(vec![
                 Span::styled(" DSK: ", Style::default().fg(theme.text_secondary)),
                 Span::styled(bar, Style::default().fg(color)),
@@ -366,7 +389,13 @@ fn render_metrics_column(frame: &mut Frame, area: Rect, metrics: Option<&Metrics
 // ---------------------------------------------------------------------------
 
 /// Renders the "TOP PROCESSES" panel — up to 3 processes by CPU usage.
-fn render_top_processes(frame: &mut Frame, area: Rect, metrics: Option<&Metrics>, theme: &Theme) {
+fn render_top_processes(
+    frame: &mut Frame,
+    area: Rect,
+    metrics: Option<&Metrics>,
+    theme: &Theme,
+    thresholds: &ThresholdConfig,
+) {
     let mut lines = vec![Line::from(Span::styled(
         " TOP PROCESSES",
         Style::default()
@@ -390,12 +419,12 @@ fn render_top_processes(frame: &mut Frame, area: Rect, metrics: Option<&Metrics>
                     Span::styled("  cpu ", Style::default().fg(theme.text_secondary)),
                     Span::styled(
                         format!("{:>5.1}%", p.cpu_percent),
-                        Style::default().fg(threshold_color(p.cpu_percent)),
+                        Style::default().fg(threshold_color_with(p.cpu_percent, thresholds)),
                     ),
                     Span::styled("   mem ", Style::default().fg(theme.text_secondary)),
                     Span::styled(
                         format!("{:>5.1}%", p.mem_percent),
-                        Style::default().fg(threshold_color(p.mem_percent)),
+                        Style::default().fg(threshold_color_with(p.mem_percent, thresholds)),
                     ),
                 ]));
             }

@@ -6,6 +6,7 @@
   import { onMount } from 'svelte';
   import type { UpdateConfigDto } from '#lib/bindings';
   import { Surface, Icon } from '#lib/theme';
+  import Select from '#lib/components/Select.svelte';
   import { theme } from '#lib/stores/theme';
   import {
     FONT_PRESETS,
@@ -34,7 +35,12 @@
   import { installedVersion } from '#lib/ipc/appInfo';
   import { generalConfigStore } from '#lib/stores/generalConfig';
   import { confirmationsStore } from '#lib/stores/confirmations';
-  import { saveConfirmationsConfig } from '#lib/ipc/commands';
+  import { thresholdsStore } from '#lib/stores/thresholds';
+  import { saveConfirmationsConfig, saveThresholdConfig } from '#lib/ipc/commands';
+  import { LANG_LABELS, lang, setLang, t, type Lang } from '#lib/i18n';
+
+  // Reactive translate function (#63): re-binds whenever the language store changes.
+  const tr = $derived($t);
 
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
   const formatInterval = (secs: number): string => (secs < 60 ? `${secs}s` : `${secs / 60}m`);
@@ -48,6 +54,11 @@
   let largeFileMb = $state(5);
   let promptLargeFiles = $state(true);
   let autoUploadExternal = $state(false);
+  // Metric warning/critical levels (issue #53), seeded from the shared config on mount.
+  let warnPercent = $state(60);
+  let critPercent = $state(85);
+  let thresholdError = $state<string | null>(null);
+  let osc52Enabled = $state(true);
   type CheckState =
     | { kind: 'idle' }
     | { kind: 'checking' }
@@ -66,7 +77,11 @@
       largeFileMb = config.largeFileMb;
       promptLargeFiles = config.promptLargeFiles;
       autoUploadExternal = config.autoUploadExternal;
+      osc52Enabled = config.osc52Enabled;
       await confirmationsStore.load();
+      const thresholds = await thresholdsStore.load();
+      warnPercent = thresholds.warnPercent;
+      critPercent = thresholds.critPercent;
     } catch (e) {
       lastError.set(message(e));
     }
@@ -80,6 +95,32 @@
     try {
       await saveConfirmationsConfig(next);
       confirmationsStore.set(next);
+    } catch (e) {
+      lastError.set(message(e));
+    }
+  }
+
+  // Persist the global metric thresholds (issue #53). Client-side validation mirrors
+  // the core's is_valid: both in 1..=99 with warn strictly below crit.
+  async function saveThresholds(): Promise<void> {
+    thresholdError = null;
+    const warn = Number(warnPercent);
+    const crit = Number(critPercent);
+    if (
+      !Number.isInteger(warn) ||
+      !Number.isInteger(crit) ||
+      warn < 1 ||
+      warn > 99 ||
+      crit < 1 ||
+      crit > 99 ||
+      warn >= crit
+    ) {
+      thresholdError = 'Warning and critical must each be whole numbers between 1 and 99, with warning below critical.';
+      return;
+    }
+    try {
+      await saveThresholdConfig({ warnPercent: warn, critPercent: crit });
+      thresholdsStore.set({ warnPercent: warn, critPercent: crit });
     } catch (e) {
       lastError.set(message(e));
     }
@@ -116,6 +157,7 @@ async function saveGeneral() {
     largeFileMb,
     promptLargeFiles,
     autoUploadExternal,
+    osc52Enabled,
   };
 
   try {
@@ -163,16 +205,16 @@ async function saveGeneral() {
 </script>
 
 <section class="mx-auto min-h-full max-w-2xl p-6">
-  <h1 class="mb-5 text-lg font-semibold tracking-tight">Settings</h1>
+  <h1 class="mb-5 text-lg font-semibold tracking-tight">{tr('settings.heading')}</h1>
 
   <div class="space-y-4">
     <!-- Appearance -->
     <Surface class="p-5">
-      <h2 class="mb-3 text-sm font-semibold">Appearance</h2>
+      <h2 class="mb-3 text-sm font-semibold">{tr('settings.appearance')}</h2>
       <div class="flex items-center justify-between gap-4">
         <div>
-          <p class="text-sm">Theme</p>
-          <p class="text-xs text-muted">Mirrors the sidebar toggle.</p>
+          <p class="text-sm">{tr('settings.theme')}</p>
+          <p class="text-xs text-muted">{tr('settings.themeHint')}</p>
         </div>
         <div class="flex gap-1 rounded-xl bg-surface-inset p-1">
           <button
@@ -181,7 +223,9 @@ async function saveGeneral() {
             aria-pressed={$theme === 'light'}
             onclick={() => theme.set('light')}
           >
-            <span class="flex items-center gap-1.5"><Icon name="sun" size={14} /> Light</span>
+            <span class="flex items-center gap-1.5">
+              <Icon name="sun" size={14} /> {tr('settings.light')}
+            </span>
           </button>
           <button
             type="button"
@@ -189,38 +233,54 @@ async function saveGeneral() {
             aria-pressed={$theme === 'dark'}
             onclick={() => theme.set('dark')}
           >
-            <span class="flex items-center gap-1.5"><Icon name="moon" size={14} /> Dark</span>
+            <span class="flex items-center gap-1.5">
+              <Icon name="moon" size={14} /> {tr('settings.dark')}
+            </span>
           </button>
         </div>
+      </div>
+      <!-- Language (#63): manual override of browser detection, persisted to localStorage. -->
+      <div class="mt-4 flex items-center justify-between gap-4">
+        <div>
+          <p class="text-sm">{tr('settings.language')}</p>
+          <p class="text-xs text-muted">{tr('settings.languageHint')}</p>
+        </div>
+        <Select
+          value={$lang}
+          aria-label={tr('settings.language')}
+          class="w-28 rounded-lg bg-surface-inset px-3 py-1.5 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          onchange={(e) => setLang((e.currentTarget as HTMLSelectElement).value as Lang)}
+        >
+          <option value="en">{LANG_LABELS.en}</option>
+          <option value="zhCN">{LANG_LABELS.zhCN}</option>
+        </Select>
       </div>
     </Surface>
 
     <!-- Terminal font family & size (upstream issues 121 and 156) -->
     <Surface class="p-5">
       <div class="mb-3 flex items-center justify-between gap-4">
-        <h2 class="text-sm font-semibold">Terminal font</h2>
+        <h2 class="text-sm font-semibold">{tr('settings.terminalFont')}</h2>
         <button
           type="button"
           class="text-xs text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onclick={() => terminalFont.reset()}
         >
-          Reset defaults
+          {tr('settings.resetDefaults')}
         </button>
       </div>
       <div class="space-y-4">
         <div class="space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="min-w-0">
-              <p class="text-sm">Font family</p>
-              <p class="text-xs text-muted">
-                Any installed monospace font name (Nerd Font icon fallbacks stay active).
-              </p>
+              <p class="text-sm">{tr('settings.fontFamily')}</p>
+              <p class="text-xs text-muted">{tr('settings.fontFamilyHint')}</p>
             </div>
             <input
               type="text"
               value={$terminalFont.fontFamily}
-              placeholder="Default system monospace"
-              aria-label="Terminal font family"
+              placeholder={tr('settings.fontFamilyPlaceholder')}
+              aria-label={tr('settings.fontFamily')}
               class="w-56 rounded-lg bg-surface-inset px-3 py-1.5 font-mono text-xs text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus placeholder:text-faint"
               onchange={(e) => terminalFont.setFontFamily((e.currentTarget as HTMLInputElement).value)}
             />
@@ -242,13 +302,13 @@ async function saveGeneral() {
 
         <div class="flex items-center justify-between gap-4">
           <div class="min-w-0">
-            <p class="text-sm">Font size</p>
-            <p class="text-xs text-muted">Applies live to all open terminal tabs and split panes.</p>
+            <p class="text-sm">{tr('settings.fontSize')}</p>
+            <p class="text-xs text-muted">{tr('settings.fontSizeHint')}</p>
           </div>
           <div class="flex items-center gap-2">
             <button
               type="button"
-              aria-label="Decrease terminal font size"
+              aria-label={tr('settings.decreaseFontSize')}
               disabled={$terminalFont.fontSize <= MIN_TERMINAL_FONT_SIZE}
               class="grid h-7 w-7 place-items-center rounded-lg bg-surface-inset text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-40"
               onclick={() => terminalFont.setFontSize($terminalFont.fontSize - 1)}
@@ -260,7 +320,7 @@ async function saveGeneral() {
             </span>
             <button
               type="button"
-              aria-label="Increase terminal font size"
+              aria-label={tr('settings.increaseFontSize')}
               disabled={$terminalFont.fontSize >= MAX_TERMINAL_FONT_SIZE}
               class="grid h-7 w-7 place-items-center rounded-lg bg-surface-inset text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-40"
               onclick={() => terminalFont.setFontSize($terminalFont.fontSize + 1)}
@@ -432,6 +492,54 @@ async function saveGeneral() {
       {/if}
     </Surface>
 
+    <!-- Metric thresholds (issue #53): global warning/critical levels applied to every
+         metric percentage; per-host overrides in the host's own settings still win. -->
+    <Surface class="p-5">
+      <h2 class="mb-3 text-sm font-semibold">Metric Thresholds</h2>
+      {#if $thresholdsStore}
+        <div class="flex flex-wrap items-end gap-4">
+          <div>
+            <label for="threshold-warn" class="mb-1 block text-sm">Warning at</label>
+            <div class="flex items-center gap-2">
+              <input
+                id="threshold-warn"
+                type="number"
+                min="1"
+                max="99"
+                bind:value={warnPercent}
+                onchange={() => void saveThresholds()}
+                class="w-24 rounded-lg border border-default bg-surface px-3 py-2 text-sm"
+              />
+              <span class="text-sm text-muted">%</span>
+            </div>
+          </div>
+          <div>
+            <label for="threshold-crit" class="mb-1 block text-sm">Critical at</label>
+            <div class="flex items-center gap-2">
+              <input
+                id="threshold-crit"
+                type="number"
+                min="1"
+                max="99"
+                bind:value={critPercent}
+                onchange={() => void saveThresholds()}
+                class="w-24 rounded-lg border border-default bg-surface px-3 py-2 text-sm"
+              />
+              <span class="text-sm text-muted">%</span>
+            </div>
+          </div>
+        </div>
+        <p class="mt-3 text-xs text-muted">
+          Applied to every metric percentage (CPU, RAM, disk, GPU). Per-host overrides still win.
+        </p>
+        {#if thresholdError !== null}
+          <p class="mt-2 text-xs text-status-warn">{thresholdError}</p>
+        {/if}
+      {:else}
+        <p class="text-xs text-muted">Loading metric thresholds…</p>
+      {/if}
+    </Surface>
+
     <!-- Window: the tray keeps sessions and tunnels up with no window on screen. macOS
          has no minimize event to act on, and keeps minimized windows in the Dock. -->
     <Surface class="p-5">
@@ -544,6 +652,17 @@ async function saveGeneral() {
                 true,
                 () => {
                   autoUploadExternal = !autoUploadExternal;
+                  void saveGeneral();
+                }
+              )}
+
+              {@render traySwitch(
+                'Allow remote apps to write the clipboard (OSC 52)',
+                'Let terminal programs on the server (tmux copy mode, vim yanks, CLI agents) copy selected text to your local clipboard. Turn off to block every clipboard write from remote sessions.',
+                osc52Enabled,
+                true,
+                () => {
+                  osc52Enabled = !osc52Enabled;
                   void saveGeneral();
                 }
               )}

@@ -35,7 +35,11 @@ pub async fn import_putty_host(path: String, name: String) -> Result<(), Command
         .ok_or_else(|| CommandError {
             message: format!("session \"{name}\" is not in {path}"),
         })?;
-    persist(move |hosts| upsert_session(hosts, session)).await
+    persist(move |hosts| {
+        upsert_session(hosts, session);
+        Ok(())
+    })
+    .await
 }
 
 /// Read the file and parse it, off the async worker (blocking I/O).

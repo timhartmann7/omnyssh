@@ -36,6 +36,25 @@ export const DEFAULT_THRESHOLD: MetricThresholdRule = {
   ignore: false
 };
 
+// Global fallback used when a host has no explicit rule for a metric (issue #53).
+// Starts at the historic 60/85 pair; `applyGlobalDefaults` retunes it from the
+// shared config's `[thresholds]` section once the settings screen hydrates.
+let globalDefault: MetricThresholdRule = { ...DEFAULT_THRESHOLD };
+
+/**
+ * Retune the module-level fallback (issue #53). Values must sit in 1..=99 with
+ * warn strictly below crit — anything else is ignored so a bad config read can
+ * never make every metric render as one level. Vitest isolates modules per file,
+ * so tests always start from the historic defaults.
+ */
+export function applyGlobalDefaults(warn: number, crit: number): void {
+  const w = Math.round(warn);
+  const c = Math.round(crit);
+  if (!Number.isFinite(w) || !Number.isFinite(c)) return;
+  if (w < 1 || w > 99 || c < 1 || c > 99 || w >= c) return;
+  globalDefault = { warn: w, crit: c, ignore: false };
+}
+
 function clampPercent(value: unknown, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.max(0, Math.min(100, Math.round(value)));
@@ -81,7 +100,7 @@ export function resolveThreshold(
   thresholds: HostThresholds | undefined,
   metric: MetricKey
 ): MetricThresholdRule {
-  return thresholds?.[metric] ?? DEFAULT_THRESHOLD;
+  return thresholds?.[metric] ?? globalDefault;
 }
 
 /** Evaluate a metric percentage against its resolved threshold rule. */

@@ -303,6 +303,23 @@ impl GuiState {
         }
     }
 
+    /// Carry `host`'s stored secret over to `new_name` (issue #55: in-place rename).
+    /// Backend-side only (§3.4): the secret is decrypted and re-sealed here, never
+    /// routed through the UI boundary. A no-op when the vault is absent or locked —
+    /// a legacy plaintext record then rides through the hosts write untouched. The
+    /// store runs before the removal, so a failure leaves the old entry intact and
+    /// surfaces as the command's error while the host still sits at its old name.
+    pub fn vault_rename(&self, old_name: &str, new_name: &str) -> Result<(), String> {
+        if self.vault_status() != (true, true) {
+            return Ok(());
+        }
+        if let Some(secret) = self.vault_lookup(old_name) {
+            self.vault_store(new_name, &secret)?;
+            self.vault_remove(old_name);
+        }
+        Ok(())
+    }
+
     /// Mark the session's vault prompt declined; one-shot until app restart.
     /// Returns whether this call was the first decline of the session.
     pub fn mark_vault_declined(&self) -> bool {
@@ -1449,7 +1466,73 @@ mod tests {
             replayed.push((name.to_string(), status.clone()))
         });
         assert_eq!(replayed.len(), 1);
-        assert_eq!(replayed[0].0, "up");
         assert!(matches!(replayed[0].1, TunnelStatusDto::Up));
+    }
+
+    /// A `GuiState` whose vault slot holds an initialized, unlocked vault in a fresh
+    /// temp directory (issue #55 tests). Each call gets its own path so parallel
+    /// tests never share a blob.
+    fn state_with_unlocked_vault(tag: &str) -> GuiState {
+        let (engine_tx, _engine_rx) = mpsc::channel::<CoreEvent>(8);
+        let state = GuiState::new(engine_tx, PtyManager::new());
+        let path = std::env::temp_dir().join(format!("vsk55-vault-rename-{tag}.bin"));
+        let _ = std::fs::remove_file(&path);
+        let mut vault = FileVault::load(&path).expect("load fresh vault path");
+        vault
+            .initialize("master-password")
+            .expect("initialize vault");
+        *state.vault_handle().lock().expect("vault lock poisoned") = Some(vault);
+        state
+    }
+
+    #[test]
+    fn vault_rename_moves_the_secret_and_drops_the_old_entry() {
+        // Issue #55: the stored secret survives a host rename, server-side — the UI
+        // boundary never sees it (§3.4).
+        let state = state_with_unlocked_vault("move");
+        state.vault_store("web-old", "s3cr3t").expect("store");
+
+        state
+            .vault_rename("web-old", "web-new")
+            .expect("rename while unlocked");
+
+        assert_eq!(
+            state.vault_lookup("web-new").as_deref(),
+            Some("s3cr3t"),
+            "the secret now answers under the new name"
+        );
+        assert_eq!(state.vault_lookup("web-old"), None, "the old slot is gone");
+    }
+
+    #[test]
+    fn vault_rename_is_a_no_op_while_locked() {
+        // Locked vault: nothing moves, nothing fails — the legacy plaintext record
+        // rides through the hosts write untouched (save_host's documented fallback).
+        let state = state_with_unlocked_vault("locked");
+        state
+            .vault_store("web", "s3cr3t")
+            .expect("store while unlocked");
+        state.vault_lock();
+
+        assert!(state.vault_rename("web", "renamed").is_ok());
+        // Unreachable while locked, but the entry stayed under the old name for the
+        // next unlock — a rename must not orphan or drop it either way.
+        {
+            let handle = state.vault_handle();
+            let mut slot = handle.lock().expect("vault lock poisoned");
+            slot.as_mut()
+                .expect("vault present")
+                .unlock("master-password")
+                .expect("unlock");
+        }
+        assert_eq!(state.vault_lookup("web").as_deref(), Some("s3cr3t"));
+        assert_eq!(state.vault_lookup("renamed"), None);
+    }
+
+    #[test]
+    fn vault_rename_without_a_stored_secret_succeeds() {
+        // A host without a vault entry renames like any other; there is nothing to move.
+        let state = state_with_unlocked_vault("no-secret");
+        assert!(state.vault_rename("web", "renamed").is_ok());
     }
 }

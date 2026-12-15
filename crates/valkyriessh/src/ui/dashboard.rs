@@ -332,6 +332,7 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &AppState, view: &ViewState
                     },
                     is_selected,
                     &view.theme,
+                    &view.thresholds,
                 );
             }
 

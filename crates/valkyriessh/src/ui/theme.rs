@@ -19,14 +19,24 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
-use valkyriessh_core::ssh::metrics::{threshold_level, ThresholdLevel};
+use valkyriessh_core::config::app_config::ThresholdConfig;
+use valkyriessh_core::ssh::metrics::{threshold_level_with, ThresholdLevel};
 
-/// Returns the display colour for a metric percentage.
-///
-/// Uses ValkyrieSSH's truecolor emerald/amber/coral palette so bars stay crisp
-/// and consistent across dark terminal themes.
-pub fn threshold_color(percent: f64) -> Color {
-    match threshold_level(percent) {
+/// Returns the display colour for a metric percentage against the configured
+/// warn/crit pair from the `[thresholds]` config section (issue #53), using
+/// ValkyrieSSH's truecolor emerald/amber/coral palette so bars stay crisp and
+/// consistent across dark terminal themes.
+pub fn threshold_color_with(percent: f64, thresholds: &ThresholdConfig) -> Color {
+    level_color(threshold_level_with(
+        percent,
+        f64::from(thresholds.warn_percent),
+        f64::from(thresholds.crit_percent),
+    ))
+}
+
+/// Maps a severity level onto the truecolor metric palette.
+fn level_color(level: ThresholdLevel) -> Color {
+    match level {
         ThresholdLevel::Ok => Color::Rgb(52, 211, 153), // emerald (#34d399)
         ThresholdLevel::Warn => Color::Rgb(251, 191, 36), // amber (#fbbf24)
         ThresholdLevel::Crit => Color::Rgb(248, 113, 113), // coral (#f87171)

@@ -13,6 +13,8 @@
   import {
     serverCards,
     filterHosts,
+    filterByTags,
+    allTags,
     groupByTag,
     sortCards,
     moveCard,
@@ -51,6 +53,7 @@
   import ContainerManagerModal from './ContainerManagerModal.svelte';
   import SystemdManagerModal from './SystemdManagerModal.svelte';
   import VaultPrompt from './VaultPrompt.svelte';
+  import { t } from '#lib/i18n';
   import type { Status } from '#lib/theme';
   import {
     metricThresholds,
@@ -130,6 +133,14 @@
   // A search unfolds every section until it clears, so no match hides behind a fold.
   const searching = $derived(query.trim() !== '');
 
+  // Tag filter chips (issue #61): one chip per distinct tag across every host — built from
+  // all cards, not the visible ones, so a filter can never hide the chip that would clear
+  // it. A persisted tag no host carries any more is ignored rather than erased, so the
+  // filter doesn't wipe itself while the host list is still loading. Any selected tag
+  // matches a card; the selection persists in `dashboardView`.
+  const tags = $derived(allTags($serverCards));
+  const selectedTags = $derived(new Set($dashboardView.tagFilter.filter((t) => tags.includes(t))));
+
   // Sort, group-by-tag (mirrors the TUI's `g`) and the folded sections, persisted in
   // `dashboardView` so they survive leaving the dashboard and restarts. Grouping keeps
   // the sort inside each section. While a drag runs, the grid holds the order it started
@@ -142,7 +153,7 @@
   const hiddenSet = $derived(new Set($dashboardView.hiddenHosts));
   const hiddenCount = $derived($serverCards.filter((c) => hiddenSet.has(c.host.name)).length);
   const visibleCards = $derived.by(() => {
-    const base = filterHosts($serverCards, query).filter((c) => {
+    const base = filterByTags(filterHosts($serverCards, query), selectedTags).filter((c) => {
       if (!showHidden && hiddenSet.has(c.host.name)) return false;
       if ($dashboardView.onlineOnly && (c.offline || c.overall === 'off' || c.overall === 'unknown')) {
         return false;
@@ -385,6 +396,8 @@
     }
   }
 
+  // Reactive translate function (#63): re-binds whenever the language store changes.
+  const tr = $derived($t);
   const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
   // Force an immediate metric poll of every host (tech-gui.md §4.2), shared by the
@@ -450,9 +463,10 @@
   // (`reload_hosts` broadcasts `hosts-loaded`). Throws propagate to the editor so a
   // failed save surfaces inline and keeps the form open.
   async function submit(input: HostInputDto, previousName: string | undefined): Promise<void> {
-    // Adding: refuse a name already taken (a save would silently overwrite it). An
-    // edit keeps its name (the name field is immutable, §4.1), so it can't collide.
-    if (!previousName && get(hosts).some((h) => h.name === input.name)) {
+    // Adding or renaming (issue #55): refuse a name already taken by another host —
+    // a save would silently overwrite it. A plain edit keeps its name (§4.1), so the
+    // guard never fires for it. The backend re-checks the manual list too.
+    if (get(hosts).some((h) => h.name === input.name && h.name !== previousName)) {
       throw new Error(`A host named "${input.name}" already exists`);
     }
     await saveHost(input);
@@ -535,7 +549,7 @@
 
 <section class="min-h-full px-6 pb-8 pt-3">
   <div class="mb-5 flex items-center gap-3">
-    <h1 class="text-lg font-semibold tracking-tight">Dashboard</h1>
+    <h1 class="text-lg font-semibold tracking-tight">{tr('dashboard.title')}</h1>
     <div class="ml-auto flex items-center gap-2">
       <!-- Host search: a round toggle that slides a live filter field out to its left. -->
       <div class="flex items-center">
@@ -718,6 +732,36 @@
     </div>
   </div>
 
+  {#if tags.length > 0}
+    <div class="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter hosts by tag">
+      {#each tags as tag (tag)}
+        {@const on = selectedTags.has(tag)}
+        <button
+          type="button"
+          class="inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {on
+            ? 'border-accent bg-accent text-accent-fg'
+            : 'border-default text-muted hover:border-strong hover:bg-surface-inset hover:text-fg'}"
+          aria-pressed={on}
+          aria-label={on ? `Remove the ${tag} filter` : `Filter by tag ${tag}`}
+          title={on ? `Remove the ${tag} filter` : `Filter by tag ${tag}`}
+          onclick={() => dashboardView.toggleTag(tag)}
+        >
+          {tag}
+        </button>
+      {/each}
+      {#if selectedTags.size > 0}
+        <button
+          type="button"
+          class="rounded-full px-2 py-1 text-xs text-muted transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          aria-label="Clear all tag filters"
+          onclick={() => dashboardView.clearTags()}
+        >
+          Clear
+        </button>
+      {/if}
+    </div>
+  {/if}
+
   {#if $serverCards.length === 0}
     <div class="flex flex-col items-center justify-center gap-2 py-20 text-center">
       <p class="font-medium">No servers yet</p>
@@ -729,7 +773,15 @@
     </div>
   {:else if visibleCards.length === 0}
     <div class="flex flex-col items-center justify-center gap-2 py-20 text-center">
-      <p class="text-sm text-muted">No hosts match “{query}”.</p>
+      <p class="text-sm text-muted">
+        {#if query.trim() !== ''}
+          No hosts match “{query}”.
+        {:else if selectedTags.size > 0}
+          No hosts carry the selected tags.
+        {:else}
+          No hosts match the current filters.
+        {/if}
+      </p>
     </div>
   {:else if $dashboardView.groupByTag}
     <div class="flex flex-col gap-6">
@@ -841,6 +893,17 @@
             <span class="truncate font-mono text-xs text-faint">
               {displayHostname(card.host.hostname, $streamerMode)}
             </span>
+            {#each card.host.tags as tag}
+              {@const trimmed = tag.trim()}
+              {#if trimmed !== ''}
+                <span
+                  class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-muted"
+                  title="Tag: {trimmed}"
+                >
+                  {trimmed}
+                </span>
+              {/if}
+            {/each}
             {#if card.host.source === 'sshConfig'}
               <span
                 class="shrink-0 rounded-full border border-default px-1.5 py-0.5 text-[10px] text-faint"
@@ -1215,9 +1278,9 @@
   <SystemdManagerModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
 {:else if dialog?.kind === 'delete'}
   {@const host = dialog.host}
-  <Modal label="Delete host" onClose={() => (dialog = null)}>
+  <Modal label={tr('dashboard.deleteHost')} onClose={() => (dialog = null)}>
     <div class="space-y-3 px-5 py-4">
-      <h2 class="text-sm font-semibold">Delete host</h2>
+      <h2 class="text-sm font-semibold">{tr('dashboard.deleteHost')}</h2>
       <p class="text-sm text-muted">
         Delete “{host.name}”? This removes it from <span class="font-mono">hosts.toml</span>. If
         your SSH config defines the same name, it comes back as an import.

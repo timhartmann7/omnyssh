@@ -259,6 +259,13 @@ export function filterHosts(cards: ServerCard[], query: string): ServerCard[] {
   );
 }
 
+// Tag filter chips (issue #61): a card is kept when it carries any selected tag, compared
+// trimmed the same way `allTags` builds the chips. An empty selection keeps every card.
+export function filterByTags(cards: ServerCard[], selected: ReadonlySet<string>): ServerCard[] {
+  if (selected.size === 0) return cards;
+  return cards.filter(({ host }) => host.tags.some((t) => selected.has(t.trim())));
+}
+
 // The TUI's status sort on card state: connected first, failed last. The card can't
 // tell connecting from not yet probed, so those share the middle in config order.
 function statusRank(card: ServerCard): number {
@@ -341,6 +348,18 @@ const byTagName = (a: string, b: string): number => {
   if (la !== lb) return la < lb ? -1 : 1;
   return a < b ? -1 : a > b ? 1 : 0;
 };
+
+/** Every distinct tag across the cards — trimmed, blanks dropped — sorted case-insensitively. */
+export function allTags(cards: ServerCard[]): string[] {
+  const tags = new Set<string>();
+  for (const card of cards) {
+    for (const tag of card.host.tags) {
+      const t = tag.trim();
+      if (t !== '') tags.add(t);
+    }
+  }
+  return [...tags].sort(byTagName);
+}
 
 /** One dashboard section; `tag` is `null` for the "Untagged" section. */
 type CardGroup = { tag: string | null; cards: ServerCard[] };

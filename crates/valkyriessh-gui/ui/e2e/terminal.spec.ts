@@ -364,6 +364,8 @@ const copied = (page: Page) =>
   page.evaluate(() => (window as unknown as { __copied: string[] }).__copied);
 const writes = (page: Page) =>
   page.evaluate(() => (window as unknown as { __writes?: number[][] }).__writes ?? []);
+const pasted = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __pasted?: number }).__pasted ?? 0);
 
 /** Double-clicks the first word of the first row, as a user selects it. */
 async function selectPrompt(page: Page): Promise<void> {
@@ -396,6 +398,70 @@ test('Ctrl+Shift+C with nothing selected copies nothing', async ({ page }) => {
   await page.keyboard.press('Control+Shift+C');
   expect(await copied(page)).toEqual([]);
   expect(await writes(page)).toEqual([]);
+});
+
+// Right-click is the terminal's own (issue 54, upstream omnyssh #161). The clipboard
+// backend and the webview clipboard both fail under e2e, so a paste here walks the
+// documented fallback chain down to terminal_paste — deterministic, no permissions.
+test('a plain right-click pastes through the backend paste path', async ({ page }) => {
+  await bootWithClipboard(page);
+
+  await page.locator('.xterm').click({ button: 'right' });
+  await expect.poll(() => pasted(page)).toBe(1);
+
+  // Pasting must not copy anything, and the shell gets no typed input of its own.
+  expect(await copied(page)).toEqual([]);
+  expect(await writes(page)).toEqual([]);
+});
+
+test('Ctrl+right-click opens the terminal menu, and its Paste item pastes', async ({ page }) => {
+  await bootWithClipboard(page);
+
+  await page.locator('.xterm').click({ button: 'right', modifiers: ['Control'] });
+  const menu = page.getByRole('menu', { name: 'Terminal' });
+  await expect(menu).toBeVisible();
+
+  // The shortcut hint shares the button, so the accessible name is "Paste Ctrl+…".
+  await menu.getByRole('menuitem', { name: /^Paste/ }).click();
+  await expect.poll(() => pasted(page)).toBe(1);
+  await expect(menu).toHaveCount(0);
+});
+
+test('with copy-or-paste set, a right-click over the selection copies it', async ({ page }) => {
+  await page.addInitScript(() => {
+    const win = window as unknown as { __copied: string[] };
+    win.__copied = [];
+    // The native clipboard reads fail in boot(), but this setting makes the
+    // right-click decide on the selection alone, so no paste path is reached.
+    localStorage.setItem(
+      'omnyssh-clipboard',
+      JSON.stringify({ copyOnSelect: false, rightClick: 'copyOrPaste' })
+    );
+  });
+  await boot(page);
+  await page.getByTitle('Terminal on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
+
+  await selectPrompt(page);
+  await page.locator('.xterm').click({ button: 'right' });
+
+  // The selection went to the clipboard through the native write command; nothing pasted.
+  await expect.poll(() => copied(page)).toEqual(['valkyriessh-ready>']);
+  expect(await pasted(page)).toBe(0);
+});
+
+test('selecting text copies it at once — the PuTTY default', async ({ page }) => {
+  await page.addInitScript(() => {
+    // copyOnSelect defaults to true; record only what the native write command gets.
+    (window as unknown as { __copied: string[] }).__copied = [];
+  });
+  await boot(page);
+  await page.getByTitle('Terminal on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('valkyriessh-ready');
+
+  // The double-click selects the prompt word; releasing the mouse copies it, no chord.
+  await selectPrompt(page);
+  await expect.poll(() => copied(page)).toEqual(['valkyriessh-ready>']);
 });
 
 test('Ctrl+Shift+S toggles streamer mode and sends the shell no ^S', async ({ page }) => {

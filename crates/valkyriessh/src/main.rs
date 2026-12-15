@@ -20,9 +20,9 @@ async fn main() -> anyhow::Result<()> {
     let log_level = if cli.verbose { "debug" } else { "warn" };
 
     // Create log directory if it doesn't exist
-    let log_dir = dirs::config_dir()
-        .map(|d| d.join("omnyssh"))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    // Portable mode (issue #62): with a marker file beside the executable, logs
+    // land next to it too; otherwise this stays on the platform config dir.
+    let log_dir = valkyriessh_core::utils::platform::app_log_dir();
 
     if let Err(e) = std::fs::create_dir_all(&log_dir) {
         eprintln!("Warning: Failed to create log directory: {}", e);

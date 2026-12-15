@@ -1,7 +1,8 @@
 import { writable } from 'svelte/store';
 
-// Dashboard organisation prefs: grouping, folded sections, sort and the order cards were
-// dragged into. Like the sidebar collapse (./ui.ts) they survive restarts: persisted
+// Dashboard organisation prefs: grouping, the tag filter chips, folded sections, sort and
+// the order cards were dragged into. Like the sidebar collapse (./ui.ts) they survive
+// restarts: persisted
 // canonically via tauri-plugin-store, mirrored to localStorage for first paint and for a
 // plain browser (Playwright, vite preview).
 const LOCAL_KEY = 'omnyssh-dashboard-view';
@@ -14,6 +15,8 @@ export type CardSort = 'custom' | 'name' | 'status';
 interface DashboardView {
   /** Split the grid into one section per first tag. */
   groupByTag: boolean;
+  /** Selected tag chips (issue #61); a card shows when it carries any of them. Empty = no filter. */
+  tagFilter: string[];
   /** Folded sections by tag; '' is "Untagged", which no trimmed tag can be. */
   collapsed: string[];
   sort: CardSort;
@@ -35,6 +38,7 @@ function parseView(raw: unknown): DashboardView {
   const v = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
   return {
     groupByTag: typeof v.groupByTag === 'boolean' ? v.groupByTag : false,
+    tagFilter: strings(v.tagFilter),
     collapsed: strings(v.collapsed),
     sort: SORTS.find((s) => s === v.sort) ?? 'custom',
     order: strings(v.order),
@@ -92,6 +96,19 @@ function createDashboardView() {
   return {
     subscribe,
     toggleGroupByTag: () => apply({ ...current, groupByTag: !current.groupByTag }, true),
+    /** Add the tag to the filter, or remove it when already selected. */
+    toggleTag: (tag: string) =>
+      apply(
+        {
+          ...current,
+          tagFilter: current.tagFilter.includes(tag)
+            ? current.tagFilter.filter((t) => t !== tag)
+            : [...current.tagFilter, tag]
+        },
+        true
+      ),
+    /** Drop every selected tag chip. */
+    clearTags: () => apply({ ...current, tagFilter: [] }, true),
     /** Fold or unfold a section. */
     toggleCollapsed: (key: string) =>
       apply(

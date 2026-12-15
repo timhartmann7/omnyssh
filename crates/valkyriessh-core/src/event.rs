@@ -161,6 +161,11 @@ pub enum CoreEvent {
     PtyOutput(SessionId),
     /// The PTY child process exited (reader thread reached EOF or I/O error).
     PtyExited(SessionId),
+    /// A remote terminal app requested a local clipboard write via an OSC 52
+    /// escape sequence (#58) — tmux copy mode, vim, CLI AI agents. The text is
+    /// already decoded; the TUI writes it through the platform copy tool and
+    /// the GUI front end handles the same sequences inside xterm.js itself.
+    PtyOsc52Copy { text: String },
 
     // -----------------------------------------------------------------------
     // Smart Server Context — Discovery events

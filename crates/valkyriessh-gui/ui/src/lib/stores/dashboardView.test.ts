@@ -16,6 +16,7 @@ async function fresh() {
 
 const DEFAULTS = {
   groupByTag: false,
+  tagFilter: [],
   collapsed: [],
   sort: 'custom',
   order: [],
@@ -34,6 +35,17 @@ describe('dashboard view prefs', () => {
   it('starts ungrouped, unfolded, in the custom order', async () => {
     const view = await fresh();
     expect(get(view)).toEqual(DEFAULTS);
+  });
+
+  it('toggles tag chips on and off, and clears them all', async () => {
+    const view = await fresh();
+    view.toggleTag('prod');
+    view.toggleTag('api');
+    expect(get(view).tagFilter).toEqual(['prod', 'api']);
+    view.toggleTag('prod'); // already selected: removes it
+    expect(get(view).tagFilter).toEqual(['api']);
+    view.clearTags();
+    expect(get(view).tagFilter).toEqual([]);
   });
 
   it('folds and unfolds sections', async () => {
@@ -59,8 +71,10 @@ describe('dashboard view prefs', () => {
     view.toggleCollapsed('db');
     view.setOrder(['web', 'db']);
     view.setSort('status');
+    view.toggleTag('prod');
     const saved = {
       groupByTag: true,
+      tagFilter: ['prod'],
       collapsed: ['db'],
       sort: 'status',
       order: ['web', 'db'],
@@ -90,6 +104,7 @@ describe('dashboard view prefs', () => {
   it('hydrate applies the stored value and refreshes the mirror', async () => {
     const saved = {
       groupByTag: true,
+      tagFilter: ['api'],
       collapsed: ['web'],
       sort: 'name',
       order: ['b', 'a'],
@@ -116,10 +131,11 @@ describe('dashboard view prefs', () => {
       groupByTag: 'yes',
       collapsed: ['db', 1, 'db', null],
       sort: 'cpu',
-      order: 'web'
+      order: 'web',
+      tagFilter: ['db', 2, 'db', null]
     });
     const view = await fresh();
     await view.hydrate();
-    expect(get(view)).toEqual({ ...DEFAULTS, collapsed: ['db'] });
+    expect(get(view)).toEqual({ ...DEFAULTS, collapsed: ['db'], tagFilter: ['db'] });
   });
 });

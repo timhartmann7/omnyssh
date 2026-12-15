@@ -19,6 +19,7 @@ import type {
   SyncFileInputDto,
   SyncPlanDto,
   SystemdListDto,
+  ThresholdConfigDto,
   TerminalBytes,
   TraySupportDto,
   UpdateConfigDto,
@@ -506,6 +507,21 @@ export async function saveConfirmationsConfig(
   config: ConfirmationsConfigDto,
 ): Promise<void> {
   const res = await commands.saveConfirmationsConfig(config);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Read the metric warning/critical thresholds from the shared config's `[thresholds]` section. */
+export async function loadThresholdConfig(): Promise<ThresholdConfigDto> {
+  const res = await commands.loadThresholdConfig();
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Persist the metric warning/critical thresholds to the shared config's `[thresholds]` section. */
+export async function saveThresholdConfig(
+  config: ThresholdConfigDto,
+): Promise<void> {
+  const res = await commands.saveThresholdConfig(config);
   if (res.status === "error") throw new Error(res.error.message);
 }
 

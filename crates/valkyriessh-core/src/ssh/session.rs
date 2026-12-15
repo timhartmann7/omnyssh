@@ -422,6 +422,65 @@ pub(crate) fn is_refused(e: &anyhow::Error) -> bool {
     })
 }
 
+/// A connect deadline passed before authentication began: the address could not
+/// be reached in time. Its own type so the multi-address fallback (#60) can tell
+/// a dead address from one that answered, without matching on message text. The
+/// rendered text matches what the `anyhow!` at either site produced before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConnectTimeout;
+
+impl fmt::Display for ConnectTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "SSH connection timed out ({} s)",
+            CONNECT_TIMEOUT.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for ConnectTimeout {}
+
+/// The socket-error kinds that mean "this address could not be reached": the
+/// connect-level failures a multi-address entry falls through on (#60).
+fn is_tcp_kind(io: &std::io::Error) -> bool {
+    matches!(
+        io.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::HostUnreachable
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// Whether a failed connect is a connect-level failure the next declared address
+/// may fix (#60): a TCP-refused or unreachable peer, or the connect deadline
+/// passing. A host-key mismatch (a [`Refused`]), a locked key, a missing password
+/// or any credential outcome surfaces immediately instead — those are answers
+/// from a server that answered, not reachability problems.
+fn is_connect_level(e: &anyhow::Error) -> bool {
+    if e.chain().any(|cause| {
+        cause.is::<Refused>() || cause.is::<PassphraseRequired>() || cause.is::<NoPassword>()
+    }) {
+        return false;
+    }
+    e.chain().any(|cause| {
+        if cause.is::<ConnectTimeout>() {
+            return true;
+        }
+        // Socket failures arrive as russh's transparent `IO` wrapper (its inner
+        // error is not always a chain source of its own), or as a bare io::Error.
+        match cause.downcast_ref::<russh::Error>() {
+            Some(russh::Error::ConnectionTimeout) => return true,
+            Some(russh::Error::IO(io)) => return is_tcp_kind(io),
+            _ => {}
+        }
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(is_tcp_kind)
+    })
+}
+
 /// Prefixes a hop's error with where it failed. The message is flattened, as
 /// before, but a refusal or a locked key stays recognisable through the jump
 /// chain.
@@ -903,16 +962,99 @@ async fn connect_chain(
 
     let key = login_key(host, &chain);
     let handle = match (jumps.last(), chain.last()) {
-        (Some(via), Some(last)) => connect_tunnelled(via, host, &key, &mut passwords, lends_agent)
-            .await
-            .map_err(|e| at_hop(e, format!("connecting via '{}' failed", last.name)))?,
-        _ => connect_direct(host, &key, &mut passwords, lends_agent).await?,
+        (Some(via), Some(last)) => {
+            connect_target(host, &mut passwords, &key, lends_agent, Some(via))
+                .await
+                .map_err(|e| at_hop(e, format!("connecting via '{}' failed", last.name)))?
+        }
+        _ => connect_target(host, &mut passwords, &key, lends_agent, None).await?,
     };
 
     Ok(SshConnection {
         handle,
         _jumps: jumps,
     })
+}
+
+/// Connects the target `host` over its [`Host::connect_candidates`] addresses,
+/// trying them in declared order (#60). A single-address entry — every
+/// `~/.ssh/config` import and every manual host without an address list — makes
+/// exactly one attempt, as before.
+///
+/// Only connect-level failures fall through to the next address: a refused or
+/// unreachable peer, or the connect deadline passing before authentication began.
+/// A host-key mismatch or a credential refusal is an answer *from* a server that
+/// answered; it surfaces immediately instead of quietly retrying elsewhere. The
+/// address that carried the connection is logged when an entry has several.
+async fn connect_target(
+    host: &Host,
+    passwords: &mut Passwords<'_>,
+    key: &str,
+    lends_agent: bool,
+    via: Option<&Handle<KnownHostsHandler>>,
+) -> anyhow::Result<Handle<KnownHostsHandler>> {
+    let candidates = host.connect_candidates();
+    debug_assert!(
+        !candidates.is_empty(),
+        "connect_candidates never returns nothing"
+    );
+    let mut last_error: Option<anyhow::Error> = None;
+
+    for (index, addr) in candidates.iter().enumerate() {
+        // Every per-address piece — the dial target, the known_hosts lookup, the
+        // preferred host-key types — follows the address being tried. The logical
+        // host's name, user and port (and so its remembered-password key) are not.
+        let candidate = address_host(host, addr);
+        let result = match via {
+            Some(via) => connect_tunnelled(via, &candidate, key, passwords, lends_agent).await,
+            None => connect_direct(&candidate, key, passwords, lends_agent).await,
+        };
+        match result {
+            Ok(handle) => {
+                if candidates.len() > 1 {
+                    tracing::info!(
+                        host = %host.name,
+                        address = %addr,
+                        attempt = index + 1,
+                        total = candidates.len(),
+                        "SSH connection established"
+                    );
+                }
+                return Ok(handle);
+            }
+            Err(e) if falls_through(candidates.len(), index, &e) => {
+                tracing::warn!(
+                    host = %host.name,
+                    address = %addr,
+                    error = format!("{e:#}"),
+                    next = %candidates[index + 1],
+                    "address unreachable; trying the next declared address"
+                );
+                last_error = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    // Only reached when every address failed at connect level.
+    Err(last_error.expect("every candidate was attempted"))
+}
+
+/// Whether the attempt at `index` of `total` addresses should fall through to
+/// the next one (#60): only while another address follows *and* the failure was
+/// connect-level. Pure, so the rule is unit-testable without a server.
+fn falls_through(total: usize, index: usize, err: &anyhow::Error) -> bool {
+    index + 1 < total && is_connect_level(err)
+}
+
+/// `host` with [`Host::hostname`] replaced by `addr`, so the dial target and the
+/// known_hosts lookup follow the address being tried (#60).
+fn address_host(host: &Host, addr: &str) -> Host {
+    let mut candidate = host.clone();
+    if candidate.hostname != addr {
+        candidate.hostname = addr.to_string();
+    }
+    candidate
 }
 
 /// Wall-clock budget one [`SshSession::connect`] needs for `host`: the per-hop
@@ -1121,7 +1263,9 @@ where
                 if extended {
                     return Err(anyhow!("SSH host-key confirmation timed out"));
                 }
-                return Err(anyhow!("SSH connection timed out (10 s)"));
+                // Typed so the multi-address fallback (#60) can tell a dead address
+                // from one that answered; the text is unchanged.
+                return Err(ConnectTimeout.into());
             }
             changed = watch_rx.changed(), if !extended => {
                 if changed.is_ok() && *watch_rx.borrow() {
@@ -1169,7 +1313,9 @@ async fn dial_tunnelled(
         via.channel_open_direct_tcpip(host.hostname.clone(), host.port as u32, "127.0.0.1", 0),
     )
     .await
-    .map_err(|_| anyhow!("SSH connection timed out (10 s)"))?
+    // The bastion could not reach the target in time: connect-level (#60), so a
+    // multi-address entry may fall through to another address.
+    .map_err(|_| anyhow::Error::from(ConnectTimeout))?
     .with_context(|| format!("open tunnel to {}:{}", host.hostname, host.port))?;
 
     let (handler, link) = known_hosts_handler(host, lends_agent);
@@ -2617,6 +2763,73 @@ mod tests {
             hop.to_string(),
             "ProxyJump via 'bastion' failed: SSH key requires a passphrase: /k/id"
         );
+    }
+
+    /// The fall-through rule (#60): only connect-level failures — TCP refused or
+    /// unreachable, or the connect deadline — move to the next declared address.
+    /// Host-key mismatches and credential refusals are answers from a server and
+    /// surface immediately; the last address never falls through.
+    #[test]
+    fn only_connect_level_failures_fall_through_to_the_next_address() {
+        let total = 2;
+
+        // A refused TCP peer: fall through, in declared order.
+        let peer_refused = anyhow::Error::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        ));
+        assert!(falls_through(total, 0, &peer_refused));
+
+        // The connect deadline: fall through.
+        assert!(falls_through(total, 0, &ConnectTimeout.into()));
+
+        // A host-key mismatch (MITM) surfaces immediately…
+        let mitm = anyhow::Error::from(Refused(String::from("server key mismatch")));
+        assert!(!is_connect_level(&mitm));
+        assert!(!falls_through(total, 0, &mitm));
+
+        // …and so does an authentication failure.
+        let auth = anyhow!("SSH authentication failed for web");
+        assert!(!falls_through(total, 0, &auth));
+
+        // A locked key and a missing password are decisions, not reachability.
+        let locked = anyhow::Error::from(PassphraseRequired::new(
+            String::from("/k/id"),
+            "root@10.0.0.5:22",
+        ));
+        assert!(!falls_through(total, 0, &locked));
+
+        // The last address never falls through, whatever failed.
+        assert!(!falls_through(total, 1, &peer_refused));
+    }
+
+    /// Socket failures arrive wrapped by russh and flattened by `at_hop`; the
+    /// inner `io::Error` stays recognisable for the fallback decision (#60).
+    #[test]
+    fn a_socket_failure_wrapped_by_russh_is_connect_level() {
+        let io = std::io::Error::new(std::io::ErrorKind::HostUnreachable, "no route to host");
+        let wrapped = anyhow::Error::from(russh::Error::IO(io)).context("SSH connection failed");
+        assert!(is_connect_level(&wrapped));
+
+        // An algorithm mismatch is a server answer, not a dead address.
+        let algo = anyhow!("SSH connection failed: no common key exchange method");
+        assert!(!is_connect_level(&algo));
+    }
+
+    /// The per-address swap touches only the dial address (#60).
+    #[test]
+    fn address_host_swaps_only_the_address() {
+        let host = Host {
+            name: String::from("gw"),
+            hostname: String::from("gw.example.com"),
+            addresses: vec![String::from("203.0.113.10")],
+            ..Host::default()
+        };
+        let candidate = address_host(&host, "203.0.113.10");
+        assert_eq!(candidate.hostname, "203.0.113.10");
+        assert_eq!(candidate.name, "gw");
+        // The logical host is untouched by the swap.
+        assert_eq!(host.hostname, "gw.example.com");
     }
 
     #[test]

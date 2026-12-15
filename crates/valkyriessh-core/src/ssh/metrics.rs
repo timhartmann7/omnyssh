@@ -13,9 +13,15 @@
 //! - Load:   `cat /proc/loadavg` (Linux), else the tail of `uptime`
 //!
 //! Severity thresholds:
-//!   Ok    < 60 %
-//!   Warn  60–85 %
-//!   Crit  > 85 %
+//!   Ok    < warn %
+//!   Warn  warn–crit %
+//!   Crit  > crit %
+//!
+//! The warn/crit pair defaults to the historic 60 % / 85 % levels and is
+//! configurable via the `[thresholds]` config section (issue #53) — see
+//! [`crate::config::app_config::ThresholdConfig`]. [`threshold_level`] keeps the
+//! default pair for callers that do not carry a config; UI render paths use
+//! [`threshold_level_with`] with the configured values.
 
 use crate::event::ProcessInfo;
 
@@ -31,11 +37,31 @@ pub enum ThresholdLevel {
     Crit,
 }
 
+/// Historic default warning threshold (percent). Shared with
+/// [`crate::config::app_config::ThresholdConfig`]'s defaults so a config without a
+/// `[thresholds]` section behaves exactly like older releases (issue #53).
+pub const DEFAULT_WARN_PERCENT: f64 = 60.0;
+/// Historic default critical threshold (percent), see [`DEFAULT_WARN_PERCENT`].
+pub const DEFAULT_CRIT_PERCENT: f64 = 85.0;
+
 /// Returns the severity level for a metric percentage.
+///
+/// Uses the default [`DEFAULT_WARN_PERCENT`] / [`DEFAULT_CRIT_PERCENT`] pair.
+/// Callers that carry the app config should use [`threshold_level_with`].
 pub fn threshold_level(percent: f64) -> ThresholdLevel {
-    if percent < 60.0 {
+    threshold_level_with(percent, DEFAULT_WARN_PERCENT, DEFAULT_CRIT_PERCENT)
+}
+
+/// Returns the severity level for a metric percentage against a configured
+/// warn/crit pair (issue #53).
+///
+/// Boundary semantics match the historic defaults: `percent < warn` is OK,
+/// `warn..=crit` is WARN, above `crit` is CRIT. Callers are expected to pass a
+/// validated pair (see `ThresholdConfig::is_valid` / `sanitized`).
+pub fn threshold_level_with(percent: f64, warn_percent: f64, crit_percent: f64) -> ThresholdLevel {
+    if percent < warn_percent {
         ThresholdLevel::Ok
-    } else if percent <= 85.0 {
+    } else if percent <= crit_percent {
         ThresholdLevel::Warn
     } else {
         ThresholdLevel::Crit
@@ -907,5 +933,32 @@ mod tests {
         assert_eq!(threshold_level(85.0), ThresholdLevel::Warn);
         assert_eq!(threshold_level(85.1), ThresholdLevel::Crit);
         assert_eq!(threshold_level(100.0), ThresholdLevel::Crit);
+    }
+
+    /// Issue #53: a configured pair overrides the defaults, keeping the same
+    /// boundary semantics (`< warn` OK, `warn..=crit` WARN, above CRIT). The
+    /// motivating case: a 100 TB disk at 70 % must not warn.
+    #[test]
+    fn test_threshold_level_with_configured_pair() {
+        assert_eq!(threshold_level_with(70.0, 80.0, 95.0), ThresholdLevel::Ok);
+        assert_eq!(threshold_level_with(79.9, 80.0, 95.0), ThresholdLevel::Ok);
+        assert_eq!(threshold_level_with(80.0, 80.0, 95.0), ThresholdLevel::Warn);
+        assert_eq!(threshold_level_with(95.0, 80.0, 95.0), ThresholdLevel::Warn);
+        assert_eq!(threshold_level_with(95.1, 80.0, 95.0), ThresholdLevel::Crit);
+        // A tighter pair for small volumes.
+        assert_eq!(threshold_level_with(40.0, 25.0, 50.0), ThresholdLevel::Warn);
+        assert_eq!(threshold_level_with(50.1, 25.0, 50.0), ThresholdLevel::Crit);
+    }
+
+    /// The default-preserving entry point must stay byte-for-byte compatible with
+    /// the historic hardcoded levels.
+    #[test]
+    fn test_threshold_level_with_defaults_matches_plain() {
+        for percent in [0.0, 30.0, 59.9, 60.0, 72.5, 85.0, 85.1, 100.0] {
+            assert_eq!(
+                threshold_level(percent),
+                threshold_level_with(percent, DEFAULT_WARN_PERCENT, DEFAULT_CRIT_PERCENT)
+            );
+        }
     }
 }

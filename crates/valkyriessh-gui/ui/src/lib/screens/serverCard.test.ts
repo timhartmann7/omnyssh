@@ -6,6 +6,8 @@ import {
   deriveCard,
   deriveTunnel,
   filterHosts,
+  filterByTags,
+  allTags,
   groupByTag,
   moveCard,
   orderKeys,
@@ -191,6 +193,34 @@ describe('filterHosts — mirrors the TUI host search', () => {
 
   it('returns nothing when no card matches', () => {
     expect(filterHosts(cards, 'nope')).toEqual([]);
+  });
+});
+
+describe('tag filter chips (issue #61)', () => {
+  const card = (name: string, tags: string[]) =>
+    deriveCard({ ...host(name), tags }, CONNECTED, undefined, undefined);
+  const cards = [card('web', ['prod']), card('api', ['prod', 'api']), card('cache', [])];
+  const names = (cs: { host: HostDto }[]) => cs.map((c) => c.host.name);
+
+  it('keeps every card for an empty selection', () => {
+    expect(filterByTags(cards, new Set())).toHaveLength(3);
+  });
+
+  it('keeps a card carrying any selected tag; untagged hosts stay out', () => {
+    expect(names(filterByTags(cards, new Set(['api'])))).toEqual(['api']);
+    expect(names(filterByTags(cards, new Set(['prod'])))).toEqual(['web', 'api']);
+    // Several tags OR together; an unknown one adds nothing.
+    expect(names(filterByTags(cards, new Set(['prod', 'nope'])))).toEqual(['web', 'api']);
+  });
+
+  it('compares tags trimmed, like the chips are built', () => {
+    expect(names(filterByTags([card('db', [' db '])], new Set(['db'])))).toEqual(['db']);
+  });
+
+  it('allTags dedupes, trims, drops blanks and sorts case-insensitively', () => {
+    const mixed = [card('a', ['Web', '', ' db ']), card('b', ['db', 'API']), card('c', [])];
+    expect(allTags(mixed)).toEqual(['API', 'db', 'Web']);
+    expect(allTags([])).toEqual([]);
   });
 });
 

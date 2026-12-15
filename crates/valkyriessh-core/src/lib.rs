@@ -12,5 +12,6 @@ pub mod ai;
 pub mod config;
 pub mod event;
 pub mod ssh;
+pub mod sync;
 pub mod update;
 pub mod utils;

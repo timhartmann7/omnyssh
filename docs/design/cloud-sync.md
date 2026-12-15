@@ -1,0 +1,99 @@
+# Cloud configuration sync — design (issue #66)
+
+Upstream request from timhartmann7/omnyssh #166: optionally sync the host list
+and settings across machines via user-owned cloud storage. Privacy-sensitive —
+**the vault master password must never sync**. Design first, engine second, UI
+last.
+
+## 1. What syncs — and what never does
+
+| Item | Synced? | Form |
+|---|---|---|
+| `hosts.toml` (host entries: name, host, port, user, key paths) | yes | encrypted blob |
+| Settings subset (`config.toml`: UI prefs, confirmations, `[ai]` toggles) | yes, selected keys only | encrypted blob |
+| Vault *references* (which hosts have a stored secret) | yes — names only | encrypted blob |
+| Vault secrets / master password | **never** | — |
+| Private keys, agent tokens, session data | **never** | — |
+
+Syncing is opt-in and per-machine: two machines each keep their own local
+state; the cloud is a dumb rendezvous point, not an authority.
+
+## 2. Threat model
+
+- **The server sees opaque blobs only.** Every payload is sealed before it
+  leaves the machine: argon2id KDF (same OWASP-floor parameters as the password
+  vault) → AES-256-GCM envelope `VSC1` = magic(4) ‖ salt(16) ‖ nonce(12) ‖
+  ciphertext‖tag. The crypto helpers are *reused* from `config::vault`, not
+  reimplemented, so vault and sync share one audited code path.
+- A compromised or curious storage provider learns: blob sizes, timestamps,
+  entry ids (metadata visible to any backend), nothing about hostnames, users,
+  or secrets. Plaintext never exists server-side; the client decrypts with the
+  user's passphrase/sync key.
+- **Tamper detection is structural**: GCM authentication means a flipped bit,
+  truncation, or substituted blob fails decryption indistinguishably from a
+  wrong key — no "corrupted but usable" fallback path exists (same discipline
+  as the vault: corruption ≠ unlock).
+- **Integrity double-check**: the local manifest records the sha256 of each
+  *plaintext* payload; after decrypting a pulled blob the digest is verified,
+  so even a validly-resealed-by-mistake blob is rejected.
+- The master password itself never touches disk or network; a wrong sync key
+  is indistinguishable from corruption at the GCM layer.
+
+## 3. Transport: a generic backend trait (pluggable)
+
+The network is deliberately *not* part of phase 1. Phase 1 ships
+`SyncBackend` — an async `push(entry_id, blob)` / `pull(entry_id)` trait —
+because WebDAV and S3 are the two most likely user-owned targets and both map
+onto "put/get an opaque object under a key":
+
+```rust
+#[async_trait]
+pub trait SyncBackend: Send + Sync {
+    async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()>;
+    async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>>;
+}
+```
+
+- `LocalDirBackend` (plain directory) is the reference implementation used by
+  tests and phase-1 dry runs.
+- Phase 2 adds `WebDAVBackend` (reqwest is already a dependency) and/or an S3
+  backend behind the same trait; entry ids are validated as safe single path
+  components precisely so remote key namespaces behave like local filenames.
+- No SDK dependencies enter the workspace for phase 1; nothing compiles that
+  isn't used yet.
+
+## 4. Local state: manifest & staging folder
+
+Under the app config dir, `sync/staging/` holds `manifest.json`:
+
+```json
+{ "entries": [ { "id": "hosts", "version_ms": 1738000000000,
+                 "sha256": "<hex digest of plaintext>" } ] }
+```
+
+Only ids, timestamps and digests — never payloads or secrets. The manifest is
+the merge substrate; blobs are content-addressed by nothing (phase 1 keeps it
+simple: one blob per entry id, last push wins remotely, merge happens locally).
+
+## 5. Merge policy
+
+**Newest-wins per entry id**, deterministic:
+
+- Compare `version_ms` (unix millis) per entry; the higher version replaces.
+- Ties keep the *local* side — merges are stable and repeatable.
+- The result is always sorted by id, so two machines that merge the same pair
+  of manifests converge to byte-identical JSON regardless of iteration order.
+- Phase 1 has no tombstones (deletions propagate as "no blob present"); phase 2
+  may add explicit delete markers if newest-wins-on-empty proves surprising.
+
+## 6. Phase plan
+
+| Phase | Scope | Status |
+|---|---|---|
+| **1 — this change** | `sync.rs` engine: `VSC1` blob crypto (reusing vault helpers), manifest type + JSON staging persistence, `SyncBackend` trait + `LocalDirBackend`, newest-wins merge, unit tests (round-trip, GCM tamper detection, merge ordering). **No network, no GUI/IPC wiring.** | done |
+| 2 — transport & UI | WebDAV/S3 backends behind the same trait; settings screen ("sync key", backend URL); IPC bindings for TUI/GUI. | planned |
+| 3 — polish | Tombstones/deletes, conflict surfacing, periodic background sync with opt-in toggle, per-entry selective sync. | planned |
+
+Phase 1 is fully testable offline: the engine pushes through `LocalDirBackend`
+into a temp dir and pulls back through digest verification — the exact code
+path phase 2 will run against real storage.

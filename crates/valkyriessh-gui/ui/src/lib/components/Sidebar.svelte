@@ -19,6 +19,10 @@
   import { spawnSession, requestCloseSession } from '#lib/stores/navigation';
   import { palette } from '#lib/stores/palette';
   import { support } from '#lib/stores/support';
+  import { t, type MessageKey } from '#lib/i18n';
+
+  // Reactive translate function (#63): re-binds whenever the language store changes.
+  $: tr = $t;
 
   // Action-first spawn (tech-gui.md §2): a spawner opens the host-picker, then creates
   // a session of its kind for the chosen host. A dismissed picker spawns nothing.
@@ -27,16 +31,20 @@
     if (host) spawnSession(kind, host.name);
   }
 
-  type Selector = { kind: 'dashboard' | 'snippets' | 'assistant'; label: string; icon: IconName };
-  type Spawner = { kind: SessionKind; label: string; icon: IconName };
+  type Selector = {
+    kind: 'dashboard' | 'snippets' | 'assistant';
+    key: MessageKey;
+    icon: IconName;
+  };
+  type Spawner = { kind: SessionKind; key: MessageKey; icon: IconName };
 
   const selectors: Selector[] = [
-    { kind: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-    { kind: 'snippets', label: 'Snippets', icon: 'snippets' },
+    { kind: 'dashboard', key: 'nav.dashboard', icon: 'dashboard' },
+    { kind: 'snippets', key: 'nav.snippets', icon: 'snippets' },
     // AI assistant (#17, Phase-2b): a selector entry like the others. The screen
     // itself is clearly disabled while `[ai]` is disabled/unconfigured — the
     // entry stays visible so the state is discoverable, not hidden away.
-    { kind: 'assistant', label: 'Assistant', icon: 'shield' }
+    { kind: 'assistant', key: 'nav.assistant', icon: 'shield' }
   ];
   const selectorActions: Record<Selector['kind'], () => void> = {
     dashboard: () => activeEntity.selectDashboard(),
@@ -44,8 +52,8 @@
     assistant: () => activeEntity.selectAssistant()
   };
   const spawners: Spawner[] = [
-    { kind: 'sftp', label: 'SFTP', icon: 'sftp' },
-    { kind: 'terminal', label: 'Terminal', icon: 'terminal' }
+    { kind: 'sftp', key: 'nav.sftp', icon: 'sftp' },
+    { kind: 'terminal', key: 'nav.terminal', icon: 'terminal' }
   ];
 
   const rowBase = 'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition';
@@ -70,7 +78,7 @@
     {/if}
     <Button
       variant="icon"
-      title={$sidebarCollapsed ? 'Expand sidebar (⌘B)' : 'Collapse sidebar (⌘B)'}
+      title={tr($sidebarCollapsed ? 'sidebar.expand' : 'sidebar.collapse')}
       onclick={() => sidebarCollapsed.toggle()}
     >
       <Icon name={$sidebarCollapsed ? 'expand' : 'collapse'} />
@@ -87,12 +95,12 @@
             class="{rowBase} {focusRing} {rowState($activeEntity.kind === sel.kind)} {$sidebarCollapsed
               ? 'justify-center'
               : ''}"
-            title={sel.label}
+            title={tr(sel.key)}
             aria-current={$activeEntity.kind === sel.kind ? 'page' : undefined}
             onclick={() => selectorActions[sel.kind]()}
           >
             <Icon name={sel.icon} />
-            {#if !$sidebarCollapsed}<span class="truncate">{sel.label}</span>{/if}
+            {#if !$sidebarCollapsed}<span class="truncate">{tr(sel.key)}</span>{/if}
           </button>
         </li>
       {/each}
@@ -101,11 +109,11 @@
           <button
             type="button"
             class="{rowBase} {focusRing} {rowState(false)} {$sidebarCollapsed ? 'justify-center' : ''}"
-            title={sp.label}
+            title={tr(sp.key)}
             onclick={() => pickAndSpawn(sp.kind)}
           >
             <Icon name={sp.icon} />
-            {#if !$sidebarCollapsed}<span class="truncate">{sp.label}</span>{/if}
+            {#if !$sidebarCollapsed}<span class="truncate">{tr(sp.key)}</span>{/if}
           </button>
         </li>
       {/each}
@@ -165,14 +173,14 @@
       ? 'flex flex-col items-center gap-1'
       : 'flex items-center gap-1'}"
   >
-    <Button variant="icon" title="Command palette (⌘K)" onclick={() => palette.open()}>
+    <Button variant="icon" title={tr('footer.commandPalette')} onclick={() => palette.open()}>
       <Icon name="command" />
     </Button>
     <ThemeToggle />
     <!-- Support/about overlay: free + open-source note and the two ways to help.
          Opens a modal, not a screen, so it holds no highlight and never becomes the
          active entity (§2). Sits left of the gear, icon-only so it survives collapse. -->
-    <Button variant="icon" title="Support ValkyrieSSH" onclick={() => support.open()}>
+    <Button variant="icon" title={tr('footer.support')} onclick={() => support.open()}>
       <Icon name="telegram" />
     </Button>
     <!-- Settings is a selector-like screen; the gear holds the active highlight like
@@ -183,8 +191,8 @@
       'settings'
         ? 'bg-accent text-accent-fg'
         : 'text-muted hover:bg-surface-inset hover:text-fg'}"
-      title="Settings"
-      aria-label="Settings"
+      title={tr('footer.settings')}
+      aria-label={tr('footer.settings')}
       aria-current={$activeEntity.kind === 'settings' ? 'page' : undefined}
       onclick={() => activeEntity.selectSettings()}
     >

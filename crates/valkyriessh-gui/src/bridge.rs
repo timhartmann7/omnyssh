@@ -257,6 +257,71 @@ impl TerminalSink for AppTerminals {
     }
 }
 
+/// Largest frame a single session's burst is coalesced into before delivery
+/// (#56/#169): bounded so the webview IPC bridge never saturates behind one
+/// huge message, yet big enough to keep throughput high on heavy output.
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+/// Cadence for flushing sub-frame backlog: latency bound for interactive use.
+const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+/// Hard ceiling on total buffered output across all sessions (#56). Reaching it
+/// force-flushes every pending frame — the buffer never grows unbounded, and
+/// no byte is dropped. Backpressure to the producers is end-to-end: session
+/// tasks `await` their send on the bounded tap channel, so a slow forwarder
+/// stalls them instead of letting memory grow.
+const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
+
+/// Per-session output buffers coalescing bursts into bounded frames (#56).
+/// Pure buffering policy — delivery and scheduling live in [`TerminalRouter`],
+/// which keeps this unit-testable.
+struct FrameBatcher {
+    pending: std::collections::HashMap<SessionId, Vec<u8>>,
+}
+
+impl FrameBatcher {
+    fn new() -> Self {
+        Self {
+            pending: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Adds `bytes` for `inner` and returns the frames that must go out now:
+    /// the session's own frame once it reaches [`MAX_FRAME_BYTES`], plus — when
+    /// the total backlog hits [`MAX_PENDING_BYTES`] — every pending frame, so
+    /// buffering stays bounded under a multi-session flood. Bytes are never
+    /// dropped; forcing a flush only delivers them sooner.
+    fn push(&mut self, inner: SessionId, bytes: &[u8]) -> Vec<(SessionId, Vec<u8>)> {
+        let buf = self.pending.entry(inner).or_default();
+        buf.extend_from_slice(bytes);
+        let mut frames = Vec::new();
+        if buf.len() >= MAX_FRAME_BYTES {
+            frames.push((inner, std::mem::take(buf)));
+        }
+        let total: usize = self.pending.values().map(Vec::len).sum();
+        if total >= MAX_PENDING_BYTES {
+            for (id, buffered) in self.pending.drain() {
+                frames.push((id, buffered));
+            }
+        }
+        frames
+    }
+
+    /// Hands out everything buffered so far, in per-session order.
+    fn flush(&mut self) -> Vec<(SessionId, Vec<u8>)> {
+        let mut frames: Vec<(SessionId, Vec<u8>)> = self
+            .pending
+            .drain()
+            .filter(|(_, bytes)| !bytes.is_empty())
+            .collect();
+        // Deterministic order across sessions keeps tests and behaviour stable.
+        frames.sort_by_key(|(id, _)| *id);
+        frames
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
 /// Keeps each session's output ahead of its exit, and remembers which sessions
 /// showed anything: only those keep their tab (§3.4).
 struct TerminalRouter<S> {
@@ -275,18 +340,15 @@ impl<S: TerminalSink> TerminalRouter<S> {
 
     /// The core queues a session's bytes on the tap before it reports the exit, so
     /// whatever the tap holds when an exit comes in is routed first. High-throughput
-    /// bursts (e.g. `du -k /`) are coalesced into bounded frames (~64 KiB / ~16 ms)
-    /// so we never saturate the webview IPC bridge and starve other terminals (#169).
+    /// bursts (e.g. `du -k /`) are coalesced into bounded frames by [`FrameBatcher`]
+    /// (~64 KiB / ~16 ms, hard-capped total) so we never saturate the webview IPC
+    /// bridge and starve other terminals (#169/#56).
     async fn run(
         &mut self,
         mut raw_rx: mpsc::Receiver<(SessionId, Vec<u8>)>,
         mut exit_rx: mpsc::Receiver<SessionId>,
     ) {
-        const MAX_BATCH_BYTES: usize = 64 * 1024;
-        const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
-
-        let mut pending: std::collections::HashMap<SessionId, Vec<u8>> =
-            std::collections::HashMap::new();
+        let mut batcher = FrameBatcher::new();
         let mut flush_tick = tokio::time::interval(FLUSH_INTERVAL);
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -294,53 +356,38 @@ impl<S: TerminalSink> TerminalRouter<S> {
             tokio::select! {
                 biased;
                 Some(inner) = exit_rx.recv() => {
-                    self.flush_all(&mut pending);
+                    for (id, bytes) in batcher.flush() {
+                        self.output(id, bytes);
+                    }
                     self.exit_after_output(&mut raw_rx, inner).await;
                 }
                 Some((inner, bytes)) = raw_rx.recv() => {
-                    let buf = pending.entry(inner).or_default();
-                    buf.extend_from_slice(&bytes);
-                    // Drain immediately queued chunks without blocking, flushing any
-                    // session that reaches MAX_BATCH_BYTES so latency stays low.
-                    while buf.len() < MAX_BATCH_BYTES {
+                    // Coalesce whatever is already queued without blocking — keeping
+                    // the tap drained is what lets session tasks' awaited sends proceed
+                    // (#56 backpressure) — until a bounded frame forms or the queue runs
+                    // dry, then deliver. Delivery never drops bytes; a frame at or over
+                    // the cap goes out immediately so latency stays low.
+                    let mut frames = batcher.push(inner, &bytes);
+                    while frames.is_empty() {
                         match raw_rx.try_recv() {
-                            Ok((next_id, next_bytes)) => {
-                                if next_id == inner {
-                                    buf.extend_from_slice(&next_bytes);
-                                } else {
-                                    let other = pending.entry(next_id).or_default();
-                                    other.extend_from_slice(&next_bytes);
-                                    if other.len() >= MAX_BATCH_BYTES {
-                                        let data = std::mem::take(other);
-                                        self.output(next_id, data);
-                                    }
-                                    break;
-                                }
-                            }
+                            Ok((next_id, next_bytes)) => frames = batcher.push(next_id, &next_bytes),
                             Err(_) => break,
                         }
                     }
-                    if let Some(buf) = pending.get_mut(&inner) {
-                        if buf.len() >= MAX_BATCH_BYTES {
-                            let data = std::mem::take(buf);
-                            self.output(inner, data);
-                        }
+                    for (id, frame) in frames {
+                        self.output(id, frame);
                     }
                 }
-                _ = flush_tick.tick(), if !pending.is_empty() => {
-                    self.flush_all(&mut pending);
+                _ = flush_tick.tick(), if !batcher.is_empty() => {
+                    for (id, bytes) in batcher.flush() {
+                        self.output(id, bytes);
+                    }
                 }
                 else => break,
             }
         }
-        self.flush_all(&mut pending);
-    }
-
-    fn flush_all(&mut self, pending: &mut std::collections::HashMap<SessionId, Vec<u8>>) {
-        for (inner, bytes) in pending.drain() {
-            if !bytes.is_empty() {
-                self.output(inner, bytes);
-            }
+        for (id, bytes) in batcher.flush() {
+            self.output(id, bytes);
         }
     }
 
@@ -653,6 +700,91 @@ mod tests {
         router.exit(4);
         assert_eq!(router.sink.log, [output(5, "up")]);
         assert!(router.spoke.contains(&5));
+    }
+
+    // --- FrameBatcher: bounded frames, bounded backlog, no dropped bytes (#56)
+
+    fn fill(value: u8, len: usize) -> Vec<u8> {
+        vec![value; len]
+    }
+
+    #[test]
+    fn a_sub_cap_push_buffers_without_delivering() {
+        let mut batcher = FrameBatcher::new();
+        assert!(batcher.push(1, b"hello").is_empty());
+        assert!(!batcher.is_empty(), "the bytes wait for the next flush");
+    }
+
+    #[test]
+    fn a_burst_coalesces_into_bounded_frames_and_loses_nothing() {
+        let mut batcher = FrameBatcher::new();
+        let chunk = fill(b'a', 1024);
+        let total = 300 * 1024;
+        let mut frames = Vec::new();
+        for _ in 0..total / 1024 {
+            frames.extend(batcher.push(1, &chunk));
+        }
+        frames.extend(batcher.flush());
+        // Small pushes keep every frame at or below the cap.
+        assert!(frames.iter().all(|(_, f)| f.len() <= MAX_FRAME_BYTES));
+        let rebuilt: Vec<u8> = frames.into_iter().flat_map(|(_, f)| f).collect();
+        assert_eq!(rebuilt.len(), total, "no byte of the burst is dropped");
+        assert!(rebuilt.iter().all(|&b| b == b'a'));
+    }
+
+    #[test]
+    fn interleaved_sessions_stay_separate_and_in_order() {
+        let mut batcher = FrameBatcher::new();
+        let chunk_a = fill(b'a', 40 * 1024);
+        let chunk_b = fill(b'b', 40 * 1024);
+        let mut frames = Vec::new();
+        frames.extend(batcher.push(1, &chunk_a));
+        frames.extend(batcher.push(2, &chunk_b));
+        assert!(frames.is_empty(), "both are still under the frame cap");
+        // A second 40 KiB push takes session 1's buffer to 80 KiB: over the frame
+        // cap, so its whole frame goes out now — session 2's backlog is untouched.
+        frames.extend(batcher.push(1, &chunk_a));
+        let joined_a = [chunk_a.clone(), chunk_a].concat();
+        assert_eq!(frames, [(1, joined_a.clone())]);
+        frames.extend(batcher.flush());
+        assert_eq!(frames, [(1, joined_a), (2, chunk_b)]);
+    }
+
+    #[test]
+    fn the_global_cap_flushes_everything_and_drops_nothing() {
+        let mut batcher = FrameBatcher::new();
+        // Many quiet sessions each hold a sub-frame backlog; their combined weight
+        // trips the hard cap, which must hand back every buffered frame at once.
+        let chunk = fill(b'x', MAX_FRAME_BYTES / 2);
+        let sessions: SessionId = (MAX_PENDING_BYTES / (MAX_FRAME_BYTES / 2) + 8) as SessionId;
+        let mut frames = Vec::new();
+        let mut max_frames_at_once = 0;
+        for session in 1..=sessions {
+            let emitted = batcher.push(session, &chunk);
+            max_frames_at_once = max_frames_at_once.max(emitted.len());
+            frames.extend(emitted);
+        }
+        frames.extend(batcher.flush());
+        assert!(
+            max_frames_at_once > 1,
+            "the cap must force a multi-frame flush"
+        );
+        // Nothing is dropped: every session's bytes come back exactly once.
+        let delivered: usize = frames.iter().map(|(_, f)| f.len()).sum();
+        assert_eq!(delivered, sessions as usize * chunk.len());
+        for session in 1..=sessions {
+            let got: Vec<u8> = frames
+                .iter()
+                .filter(|(id, _)| *id == session)
+                .flat_map(|(_, f)| f.iter().copied())
+                .collect();
+            assert_eq!(
+                got.len(),
+                chunk.len(),
+                "session {session} lost or doubled bytes"
+            );
+            assert!(got.iter().all(|&b| b == b'x'));
+        }
     }
 
     fn file(name: &str) -> FileEntry {

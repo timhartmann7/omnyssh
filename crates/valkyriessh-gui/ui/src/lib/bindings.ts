@@ -37,7 +37,9 @@ async reloadHosts() : Promise<Result<null, CommandError>> {
  * entry that `merge_hosts` then prefers over the parsed one, so `~/.ssh/config` itself
  * is still never written. The frontend calls `reload_hosts` afterwards to refresh the
  * merged cache + restart the pollers. Secrets stay backend-side (§3.4): the payload's
- * password/identity never left the backend.
+ * password/identity never left the backend. A changed `renameFrom` renames in place
+ * (issue #55): the record and any vault entry move under the new name, keeping every
+ * field the edit form cannot observe; only manual hosts are renamable.
  */
 async saveHost(input: HostInputDto) : Promise<Result<null, CommandError>> {
     try {
@@ -810,6 +812,30 @@ async saveConfirmationsConfig(config: ConfirmationsConfigDto) : Promise<Result<n
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Read the metric warning/critical thresholds (issue #53) from the shared config.
+ */
+async loadThresholdConfig() : Promise<Result<ThresholdConfigDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("load_threshold_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Persist the metric warning/critical thresholds to the shared config's
+ * `[thresholds]` section (issue #53). Unlike the core load path, which sanitizes a
+ * hand-edited file, this validates so the settings screen surfaces the problem.
+ */
+async saveThresholdConfig(config: ThresholdConfigDto) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_threshold_config", { config }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listContainers(hostName: string) : Promise<Result<ContainerListDto, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_containers", { hostName }) };
@@ -1093,7 +1119,11 @@ export type FileWriteDone = { sessionId: number; path: string; ok: boolean; erro
 /**
  * General application preferences shared by both TUI and GUI.
  */
-export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; sshCommand: string; maxConcurrentConnections: number; externalEditor: string; largeFileMb: number; promptLargeFiles: boolean; autoUploadExternal: boolean }
+export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; sshCommand: string; maxConcurrentConnections: number; externalEditor: string; largeFileMb: number; promptLargeFiles: boolean; autoUploadExternal: boolean; 
+/**
+ * OSC 52 clipboard writes from remote apps are honoured (#58); false = opt out.
+ */
+osc52Enabled: boolean }
 /**
  * A host as the frontend sees it — password and private-key material omitted
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;
@@ -1128,7 +1158,15 @@ remoteCommand?: string | null;
 /**
  * Issue #163: force a pseudo-terminal for the remote command.
  */
-forceTty?: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null }
+forceTty?: boolean; environment?: HostEnvironmentDto | null; readOnly?: boolean | null; defaultTmuxSession?: string | null; 
+/**
+ * Issue #55: the name this host had before an in-place edit, present only when it
+ * changed. The backend moves the record — and its vault entry — under `name`, so a
+ * rename never drops the stored secret or backend-only fields (§3.4: the secret is
+ * moved server-side, never routed through this boundary). Inbound only, like
+ * `password`.
+ */
+renameFrom?: string | null }
 /**
  * An unknown SSH host key was presented during handshake and requires explicit
  * user trust confirmation before authentication proceeds.
@@ -1323,6 +1361,12 @@ export type TerminalBytes = number[]
  * emit this.
  */
 export type TerminalExited = { sessionId: number; hadOutput: boolean }
+/**
+ * Metric warning/critical percentage thresholds (issue #53), mirrors core
+ * `ThresholdConfig`. Outbound for the settings screen, inbound for
+ * `save_threshold_config`.
+ */
+export type ThresholdConfigDto = { warnPercent: number; critPercent: number }
 /**
  * Live transfer progress (tech-gui.md §4.3). The payload is `TransferProgressDto`,
  * routed to its owning session via `transfer_owner` (§3.4/§4.1).

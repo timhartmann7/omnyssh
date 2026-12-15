@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 
 use valkyriessh_core::ai::{AiError, Capabilities};
-use valkyriessh_core::config::app_config::{ConfirmationsConfig, GeneralConfig, UpdateConfig};
+use valkyriessh_core::config::app_config::{
+    ConfirmationsConfig, GeneralConfig, ThresholdConfig, UpdateConfig,
+};
 use valkyriessh_core::config::snippets::{Snippet, SnippetScope};
 use valkyriessh_core::event::{
     DetectedService, MetricValue, Metrics, ProcessInfo, ServiceKind, ServiceMetric,
@@ -208,6 +210,13 @@ pub struct HostInputDto {
     pub read_only: Option<bool>,
     #[serde(default)]
     pub default_tmux_session: Option<String>,
+    /// Issue #55: the name this host had before an in-place edit, present only when it
+    /// changed. The backend moves the record — and its vault entry — under `name`, so a
+    /// rename never drops the stored secret or backend-only fields (§3.4: the secret is
+    /// moved server-side, never routed through this boundary). Inbound only, like
+    /// `password`.
+    #[serde(default)]
+    pub rename_from: Option<String>,
 }
 
 /// What this desktop allows the tray (tech-gui.md §4.2 `set_tray_behavior`): an icon
@@ -379,6 +388,8 @@ pub struct GeneralConfigDto {
     pub large_file_mb: u64,
     pub prompt_large_files: bool,
     pub auto_upload_external: bool,
+    /// OSC 52 clipboard writes from remote apps are honoured (#58); false = opt out.
+    pub osc52_enabled: bool,
 }
 
 /// Update-checker preferences, mirrors core `UpdateConfig` (tech-gui.md §4.3). Crosses
@@ -396,6 +407,16 @@ pub struct UpdateConfigDto {
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmationsConfigDto {
     pub confirm_close_tab: bool,
+}
+
+/// Metric warning/critical percentage thresholds (issue #53), mirrors core
+/// `ThresholdConfig`. Outbound for the settings screen, inbound for
+/// `save_threshold_config`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ThresholdConfigDto {
+    pub warn_percent: u8,
+    pub crit_percent: u8,
 }
 
 /// One step of the auto key-setup flow, for the progress view (tech-gui.md §4.2/§4.3).
@@ -525,6 +546,9 @@ impl From<HostInputDto> for Host {
         Host {
             name: dto.name,
             hostname: dto.hostname,
+            // The GUI form has no address field (#60 GUI surface deferred); the
+            // edit path carries the stored list over, so editing never drops it.
+            addresses: Vec::new(),
             user: dto.user,
             port: dto.port,
             identity_file: non_empty(dto.identity_file),
@@ -554,6 +578,9 @@ impl From<HostInputDto> for Host {
             forward_agent: dto.forward_agent,
             remote_command: non_empty(dto.remote_command),
             force_tty: dto.force_tty,
+            // Issue #59 phase 1: the edit form has no sudo-autofill field yet;
+            // `upsert` carries the stored value over so an edit never drops it.
+            sudo_autofill: false,
             environment: dto.environment.map(Into::into).unwrap_or_default(),
             read_only: dto.read_only.unwrap_or(false),
             default_tmux_session: non_empty(dto.default_tmux_session),
@@ -741,6 +768,24 @@ impl From<ConfirmationsConfigDto> for ConfirmationsConfig {
     }
 }
 
+impl From<&ThresholdConfig> for ThresholdConfigDto {
+    fn from(config: &ThresholdConfig) -> Self {
+        Self {
+            warn_percent: config.warn_percent,
+            crit_percent: config.crit_percent,
+        }
+    }
+}
+
+impl From<ThresholdConfigDto> for ThresholdConfig {
+    fn from(dto: ThresholdConfigDto) -> Self {
+        Self {
+            warn_percent: dto.warn_percent,
+            crit_percent: dto.crit_percent,
+        }
+    }
+}
+
 impl From<&GeneralConfig> for GeneralConfigDto {
     fn from(config: &GeneralConfig) -> Self {
         Self {
@@ -753,6 +798,7 @@ impl From<&GeneralConfig> for GeneralConfigDto {
             large_file_mb: config.large_file_mb,
             prompt_large_files: config.prompt_large_files,
             auto_upload_external: config.auto_upload_external,
+            osc52_enabled: config.osc52_enabled,
         }
     }
 }
@@ -769,6 +815,7 @@ impl From<GeneralConfigDto> for GeneralConfig {
             large_file_mb: dto.large_file_mb,
             prompt_large_files: dto.prompt_large_files,
             auto_upload_external: dto.auto_upload_external,
+            osc52_enabled: dto.osc52_enabled,
         }
     }
 }
@@ -1012,6 +1059,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            rename_from: None,
         }
     }
 
@@ -1094,6 +1142,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            rename_from: None,
         });
         assert!(host.identity_file.is_none());
         // Issue #148: an empty certificate path means "auto-discover", not a value.
@@ -1403,6 +1452,24 @@ mod tests {
 
         let back: ConfirmationsConfig = dto.into();
         assert!(!back.confirm_close_tab);
+    }
+
+    #[test]
+    fn threshold_config_dto_round_trips_through_core() {
+        // Issue #53: the settings screen edits this pair and `save_threshold_config`
+        // persists it; the round-trip must be lossless, camelCase on the wire.
+        let core = ThresholdConfig {
+            warn_percent: 80,
+            crit_percent: 95,
+        };
+        let dto = ThresholdConfigDto::from(&core);
+        assert_eq!(dto.warn_percent, 80);
+        let json = serde_json::to_string(&dto).expect("serialise ThresholdConfigDto");
+        assert_eq!(json, r#"{"warnPercent":80,"critPercent":95}"#);
+
+        let back: ThresholdConfig = dto.into();
+        assert_eq!(back.warn_percent, 80);
+        assert_eq!(back.crit_percent, 95);
     }
 
     #[test]

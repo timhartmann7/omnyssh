@@ -15,6 +15,9 @@ pub struct AppConfig {
     /// endpoint is loopback-only. Nothing in this section starts automatically.
     pub ai: AiConfig,
     pub confirmations: ConfirmationsConfig,
+    /// Metric severity thresholds shared by TUI and GUI (issue #53). Defaults keep
+    /// the historic 60 % / 85 % levels; see [`ThresholdConfig`] for the rationale.
+    pub thresholds: ThresholdConfig,
 }
 
 /// General / runtime settings.
@@ -47,6 +50,12 @@ pub struct GeneralConfig {
 
     /// Upload remote temp files automatically after editing.
     pub auto_upload_external: bool,
+
+    /// Honour OSC 52 clipboard-write sequences from remote terminal apps
+    /// (tmux copy mode, vim yanks, CLI AI agents) — issue #58. Enabled by
+    /// default; set `osc52_enabled = false` under `[general]` to opt out so
+    /// nothing on the server can write to the local clipboard.
+    pub osc52_enabled: bool,
 }
 
 impl Default for GeneralConfig {
@@ -61,6 +70,7 @@ impl Default for GeneralConfig {
             large_file_mb: 5,
             prompt_large_files: true,
             auto_upload_external: true,
+            osc52_enabled: true,
         }
     }
 }
@@ -150,6 +160,77 @@ impl Default for ConfirmationsConfig {
     fn default() -> Self {
         Self {
             confirm_close_tab: true,
+        }
+    }
+}
+
+/// Metric warning/critical percentage thresholds (issue #53).
+///
+/// Historically the severity of every metric percentage (CPU, RAM, disk, GPU) was
+/// hardcoded at 60 % warn / 85 % critical. That is wrong for large volumes — a
+/// 100 TB disk at 70 % is perfectly healthy — and for workloads where "full" is a
+/// normal state (ZFS ARC memory, for instance). This section makes the pair
+/// configurable; it applies uniformly to every metric percentage, matching the
+/// previous single-pair design.
+///
+/// Both values must be in `1..=99` and `warn_percent < crit_percent`. Values read
+/// from a hand-edited file are repaired by [`Self::sanitized`] (clamped, falling
+/// back to the defaults when the pair is inconsistent), while the GUI save command
+/// rejects invalid input with an error so the user sees the problem.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThresholdConfig {
+    /// Warn at or above this percentage (default 60). Inclusive upper bound of the
+    /// OK band is one below: `percent < warn` is OK.
+    pub warn_percent: u8,
+    /// Critical above this percentage (default 85). `warn..=crit` renders as WARN.
+    pub crit_percent: u8,
+}
+
+impl ThresholdConfig {
+    /// Inclusive bounds every value must sit in; `sanitized` clamps into them and
+    /// the GUI save command validates against them.
+    pub const MIN_PERCENT: u8 = 1;
+    pub const MAX_PERCENT: u8 = 99;
+
+    /// True when both values are within [`Self::MIN_PERCENT`]..=[`Self::MAX_PERCENT`]
+    /// and the warning level sits strictly below the critical one.
+    pub fn is_valid(&self) -> bool {
+        Self::MIN_PERCENT <= self.warn_percent
+            && self.warn_percent <= Self::MAX_PERCENT
+            && Self::MIN_PERCENT <= self.crit_percent
+            && self.crit_percent <= Self::MAX_PERCENT
+            && self.warn_percent < self.crit_percent
+    }
+
+    /// A copy repaired for hand-edited config files: each value is clamped into the
+    /// bounds above; a pair that is still inconsistent afterwards (warn >= crit)
+    /// falls back to the defaults rather than rendering every metric as one level.
+    pub fn sanitized(&self) -> Self {
+        let warn = self
+            .warn_percent
+            .clamp(Self::MIN_PERCENT, Self::MAX_PERCENT);
+        let crit = self
+            .crit_percent
+            .clamp(Self::MIN_PERCENT, Self::MAX_PERCENT);
+        if warn < crit {
+            Self {
+                warn_percent: warn,
+                crit_percent: crit,
+            }
+        } else {
+            Self::default()
+        }
+    }
+}
+
+impl Default for ThresholdConfig {
+    fn default() -> Self {
+        Self {
+            // Mirrors the historic hardcoded levels in `ssh::metrics` so an absent
+            // `[thresholds]` section behaves exactly like older releases.
+            warn_percent: crate::ssh::metrics::DEFAULT_WARN_PERCENT as u8,
+            crit_percent: crate::ssh::metrics::DEFAULT_CRIT_PERCENT as u8,
         }
     }
 }
@@ -419,6 +500,16 @@ pub fn save_confirmations_config(confirmations: &ConfirmationsConfig) -> anyhow:
     persist_config(move |config| config.confirmations = confirmations)
 }
 
+/// Saves the metric severity thresholds to the config file's `[thresholds]`
+/// section (issue #53).
+///
+/// # Errors
+/// Returns an error if the config file cannot be written or parsed.
+pub fn save_threshold_config(thresholds: &ThresholdConfig) -> anyhow::Result<()> {
+    let thresholds = thresholds.clone();
+    persist_config(move |config| config.thresholds = thresholds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +519,15 @@ mod tests {
         let cfg = UpdateConfig::default();
         assert!(cfg.check_on_startup);
         assert!(cfg.skip_version.is_empty());
+    }
+
+    /// OSC 52 clipboard writes (#58) are on by default and an explicit opt-out
+    /// survives a TOML round trip.
+    #[test]
+    fn osc52_is_enabled_by_default_and_opt_out_round_trips() {
+        assert!(AppConfig::default().general.osc52_enabled);
+        let parsed: AppConfig = toml::from_str("[general]\nosc52_enabled = false\n").unwrap();
+        assert!(!parsed.general.osc52_enabled);
     }
 
     /// A config file written by an older release (no `[update]` section)
@@ -589,5 +689,114 @@ mod tests {
         let serialized = toml::to_string_pretty(&cfg).unwrap();
         let parsed: AppConfig = toml::from_str(&serialized).unwrap();
         assert!(!parsed.confirmations.confirm_close_tab);
+    }
+
+    /// Issue #53: defaults keep the historic hardcoded 60 % / 85 % levels, and they
+    /// must stay in lockstep with the constants `ssh::metrics` uses for the
+    /// compatibility `threshold_level` entry point.
+    #[test]
+    fn threshold_config_defaults_match_metrics_constants() {
+        let cfg = ThresholdConfig::default();
+        assert_eq!(
+            cfg.warn_percent as f64,
+            crate::ssh::metrics::DEFAULT_WARN_PERCENT
+        );
+        assert_eq!(
+            cfg.crit_percent as f64,
+            crate::ssh::metrics::DEFAULT_CRIT_PERCENT
+        );
+        assert!(cfg.is_valid());
+    }
+
+    /// A config file written by an older release (no `[thresholds]` section) must
+    /// still parse, falling back to the historic defaults.
+    #[test]
+    fn config_without_thresholds_section_parses() {
+        let cfg: AppConfig = toml::from_str("[ui]\ntheme = \"nord\"\n").unwrap();
+        assert_eq!(cfg.thresholds.warn_percent, 60);
+        assert_eq!(cfg.thresholds.crit_percent, 85);
+    }
+
+    #[test]
+    fn threshold_config_round_trips_through_toml() {
+        let mut cfg = AppConfig::default();
+        // The motivating case from timhartmann7/omnyssh#160: a huge disk should not
+        // warn at 70 %.
+        cfg.thresholds.warn_percent = 80;
+        cfg.thresholds.crit_percent = 95;
+
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: AppConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed.thresholds.warn_percent, 80);
+        assert_eq!(parsed.thresholds.crit_percent, 95);
+    }
+
+    /// Validation accepts the documented range and rejects out-of-range values and
+    /// an inverted pair.
+    #[test]
+    fn threshold_config_validation_bounds_and_order() {
+        assert!(ThresholdConfig::default().is_valid());
+        assert!(ThresholdConfig {
+            warn_percent: 1,
+            crit_percent: 99
+        }
+        .is_valid());
+
+        // Out of range (0 and 100 are not meaningful percentages here).
+        assert!(!ThresholdConfig {
+            warn_percent: 0,
+            crit_percent: 85
+        }
+        .is_valid());
+        assert!(!ThresholdConfig {
+            warn_percent: 60,
+            crit_percent: 100
+        }
+        .is_valid());
+        // warn must sit strictly below crit.
+        assert!(!ThresholdConfig {
+            warn_percent: 85,
+            crit_percent: 85
+        }
+        .is_valid());
+        assert!(!ThresholdConfig {
+            warn_percent: 90,
+            crit_percent: 70
+        }
+        .is_valid());
+    }
+
+    /// Hand-edited files are repaired, never rejected: values clamp into 1..=99 and
+    /// an inconsistent pair falls back to the defaults (mirrors `AiConfig::sanitized`).
+    #[test]
+    fn threshold_config_sanitized_clamps_and_falls_back() {
+        let clamped = ThresholdConfig {
+            warn_percent: 0,
+            crit_percent: 200,
+        }
+        .sanitized();
+        assert_eq!(clamped.warn_percent, ThresholdConfig::MIN_PERCENT);
+        assert_eq!(clamped.crit_percent, ThresholdConfig::MAX_PERCENT);
+
+        let inverted = ThresholdConfig {
+            warn_percent: 90,
+            crit_percent: 70,
+        }
+        .sanitized();
+        assert_eq!(
+            inverted.warn_percent,
+            ThresholdConfig::default().warn_percent
+        );
+        assert_eq!(
+            inverted.crit_percent,
+            ThresholdConfig::default().crit_percent
+        );
+
+        let equal = ThresholdConfig {
+            warn_percent: 85,
+            crit_percent: 85,
+        }
+        .sanitized();
+        assert!(equal.is_valid());
     }
 }

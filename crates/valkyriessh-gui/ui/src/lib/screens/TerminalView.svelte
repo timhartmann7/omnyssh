@@ -63,6 +63,7 @@
   } from './terminalReconnect';
   import { emitBroadcast, subscribeBroadcast } from '#lib/stores/workspaceLayout';
   import { clipboardPrefs } from '#lib/stores/clipboard';
+  import { generalConfigStore } from '#lib/stores/generalConfig';
   import Modal from '#lib/components/Modal.svelte';
   import { isMac, isWindows } from '#lib/platform';
   import type { TerminalBytes } from '#lib/bindings';
@@ -236,6 +237,12 @@
   // ── Copy & paste (PuTTY-style; see stores/clipboard) ──────────────────────────────
   const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+  // Selection copies ride xterm's own serialization (getSelection), which joins
+  // soft-wrapped rows through their isWrapped flags. Residual wrapped-line glitches on
+  // resized scrollback or under the WebGL renderer are open upstream xterm.js
+  // defects (issues 3482 and 4000) — investigation and workarounds:
+  // doc/wrapped-line-selection.md (#57). Do not reimplement serialization here without
+  // reading that note: column-mode and wide-char handling would regress.
   function copySelection(): boolean {
     if (!term?.hasSelection()) return false;
     let text = term.getSelection();
@@ -495,6 +502,11 @@
       // Routed through the native Rust clipboard command so writes succeed asynchronously
       // without requiring a webview user gesture; falls back to navigator.clipboard if needed.
       term.parser.registerOscHandler(52, (data) => {
+        // Opt-out ([general] osc52_enabled = false): drop every remote copy request.
+        // Unloaded config counts as enabled, matching the Rust default of true.
+        if (generalConfigStore.value?.osc52Enabled === false) {
+          return true;
+        }
         const text = parseOsc52Write(data);
         if (text !== null) {
           void terminalCopy(text).catch(() => {

@@ -21,7 +21,7 @@ use crate::keybindings::ParsedKeybindings;
 use crate::ui;
 use crate::ui::theme::Theme;
 use valkyriessh_core::config;
-use valkyriessh_core::config::app_config::AppConfig;
+use valkyriessh_core::config::app_config::{AppConfig, ThresholdConfig};
 use valkyriessh_core::config::snippets::Snippet;
 use valkyriessh_core::config::vault::{FileVault, SecretStore};
 use valkyriessh_core::event::{CoreEvent, Metrics, ServiceKind, TransferId};
@@ -182,6 +182,11 @@ pub struct ViewState {
     pub theme: Theme,
     /// Parsed keybindings — loaded from config on startup.
     pub keybindings: ParsedKeybindings,
+    /// Metric warning/critical thresholds — loaded from the `[thresholds]`
+    /// config section on startup (issue #53). The TUI has no in-app settings
+    /// screen, so this pair is edited by hand in the config file; invalid
+    /// values are repaired by [`ThresholdConfig::sanitized`] at load time.
+    pub thresholds: ThresholdConfig,
     /// Monotonically-incrementing tick counter for animations (e.g. spinner).
     pub tick_count: u64,
     /// Startup update-notification popup, shown when a newer release exists.
@@ -212,6 +217,7 @@ impl ViewState {
             terminal_view: TerminalView::default(),
             theme: Theme::default(),
             keybindings: ParsedKeybindings::default(),
+            thresholds: ThresholdConfig::default(),
             tick_count: 0,
             update_popup: None,
             vault_prompt: None,
@@ -358,6 +364,8 @@ impl App {
             view: ViewState {
                 theme,
                 keybindings,
+                // Repair a hand-edited `[thresholds]` pair once, at startup (issue #53).
+                thresholds: config.thresholds.sanitized(),
                 ..ViewState::default_inner()
             },
             event_tx: tx,
@@ -1183,6 +1191,15 @@ impl App {
                     if active_id != Some(session_id) {
                         tab.has_activity = true;
                     }
+                }
+            }
+
+            // OSC 52 clipboard write requested by a remote TUI app (#58). The
+            // scanner already honored the config opt-out; here we just perform
+            // the platform copy. Failures are logged, never fatal.
+            CoreEvent::PtyOsc52Copy { text } => {
+                if let Err(e) = valkyriessh_core::utils::osc52::write_clipboard_text(&text) {
+                    tracing::warn!("OSC 52 clipboard write failed: {e}");
                 }
             }
 

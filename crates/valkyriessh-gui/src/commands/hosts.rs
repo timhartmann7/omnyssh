@@ -75,7 +75,9 @@ pub async fn reload_hosts(app: AppHandle, state: State<'_, GuiState>) -> Result<
 /// entry that `merge_hosts` then prefers over the parsed one, so `~/.ssh/config` itself
 /// is still never written. The frontend calls `reload_hosts` afterwards to refresh the
 /// merged cache + restart the pollers. Secrets stay backend-side (§3.4): the payload's
-/// password/identity never left the backend.
+/// password/identity never left the backend. A changed `renameFrom` renames in place
+/// (issue #55): the record and any vault entry move under the new name, keeping every
+/// field the edit form cannot observe; only manual hosts are renamable.
 #[tauri::command]
 #[specta::specta]
 pub async fn save_host(
@@ -83,12 +85,48 @@ pub async fn save_host(
     state: State<'_, GuiState>,
 ) -> Result<(), CommandError> {
     check_forwards(&input.local_forwards).map_err(|message| CommandError { message })?;
+    // Issue #55: `renameFrom` carries the name a host had before this edit. Anything
+    // but an actual change is an ordinary upsert; only a real rename takes the move
+    // path below.
+    let old_name = input
+        .rename_from
+        .clone()
+        .filter(|old| !old.is_empty() && *old != input.name);
+    if let Some(old) = &old_name {
+        // Only manual hosts are renamable: an SSH-config name lives in `~/.ssh/config`,
+        // which ValkyrieSSH never writes (tech-gui.md §4.2), so say so plainly instead
+        // of silently appending a duplicate under the new name. An import that was
+        // already adopted shows as Manual in the cache and renames like any host.
+        if state
+            .host_by_name(old)
+            .is_some_and(|h| h.source == HostSource::SshConfig)
+        {
+            return Err(CommandError {
+                message: format!(
+                    "\"{old}\" comes from ~/.ssh/config, which ValkyrieSSH never writes — \
+                     imported hosts cannot be renamed"
+                ),
+            });
+        }
+    }
     // The parsed import is the only record of its bastion and key path, and neither
     // crosses the boundary (§3.4), so read them off the cache before the write moves
     // to a blocking task.
     let imported = state
         .host_by_name(&input.name)
         .filter(|h| h.source == HostSource::SshConfig);
+    // Issue #55: move a stored secret under the new name BEFORE hosts.toml is rewritten,
+    // mirroring the entered-secret ordering below — a vault failure must surface while
+    // the host still sits at its old name, so nothing ends up half-renamed. Backend-side
+    // only (§3.4): the secret is read from and written to the vault directly and never
+    // crosses the UI boundary. A no-op when the vault is absent or locked (the legacy
+    // plaintext record rides through `rename`/`upsert` untouched), and a freshly entered
+    // password below still wins over the moved one.
+    if let Some(old) = &old_name {
+        state
+            .vault_rename(old, &input.name)
+            .map_err(|message| CommandError { message })?;
+    }
     // Route an entered secret into the vault BEFORE the hosts write (issue #100):
     // `hosts.toml` never carries passwords, so a vault-store failure must surface
     // while the user can still fix it. Only when a vault exists and is unlocked —
@@ -99,7 +137,14 @@ pub async fn save_host(
             .vault_store(&input.name, &secret)
             .map_err(|message| CommandError { message })?;
     }
-    persist(move |hosts| upsert(hosts, input, imported)).await
+    persist(move |hosts| match old_name {
+        Some(old) => rename(hosts, input, &old),
+        None => {
+            upsert(hosts, input, imported);
+            Ok(())
+        }
+    })
+    .await
 }
 
 /// Delete a manual host by name and persist (tech-gui.md §4.2, Stage 4.1). Only manual
@@ -109,7 +154,11 @@ pub async fn save_host(
 #[specta::specta]
 pub async fn delete_host(name: String, state: State<'_, GuiState>) -> Result<(), CommandError> {
     let vault_name = name.clone();
-    persist(move |hosts| remove(hosts, &name)).await?;
+    persist(move |hosts| {
+        remove(hosts, &name);
+        Ok(())
+    })
+    .await?;
     // Best-effort secret cleanup (issue #100): the host is gone from `hosts.toml`;
     // a stale vault entry is harmless and a failing delete must not fail the command.
     state.vault_remove(&vault_name);
@@ -155,6 +204,12 @@ fn upsert(hosts: &mut Vec<Host>, input: HostInputDto, imported: Option<Host>) {
                 .or_else(|| existing.certificate_file.clone());
             host.proxy_jump = host.proxy_jump.or_else(|| existing.proxy_jump.clone());
             host.identities_only = existing.identities_only;
+            // The form cannot observe the address list either (#60 GUI surface is
+            // deferred), so a multi-address entry rides through an edit untouched.
+            host.addresses = existing.addresses.clone();
+            // Issue #59 phase 1: the form cannot observe the sudo-autofill opt-in,
+            // so the stored flag rides through an edit untouched.
+            host.sudo_autofill = existing.sudo_autofill;
             // The form cannot observe dynamic ports either (#126 GUI surface is
             // deferred), so the stored set rides through an edit untouched.
             host.dynamic_forwards = existing.dynamic_forwards.clone();
@@ -194,18 +249,48 @@ fn remove(hosts: &mut Vec<Host>, name: &str) {
     hosts.retain(|h| h.name != name);
 }
 
+/// Move a manual host's record from `old_name` under the payload's name in place
+/// (issue #55). The stored record takes the new name first, so the regular [`upsert`]
+/// then matches it by name and carries over every field the edit form cannot observe —
+/// password, identity/certificate paths, dynamic-forward ports, proxy jump, monitoring
+/// mode, key-setup metadata. The vault entry itself is moved caller-side (§3.4), so the
+/// secret never crosses the UI boundary. Only manual hosts are renamable: an
+/// SSH-config name has no record in `hosts.toml`, and `~/.ssh/config` itself is never
+/// written (tech-gui.md §4.2) — [`save_host`] rejects that case up front with a clearer
+/// message, so this error covers a stale cache or a concurrent delete.
+fn rename(hosts: &mut Vec<Host>, input: HostInputDto, old_name: &str) -> Result<(), String> {
+    let pos = hosts
+        .iter()
+        .position(|h| h.name == old_name)
+        .ok_or_else(|| format!("host \"{old_name}\" no longer exists — nothing to rename"))?;
+    if hosts
+        .iter()
+        .enumerate()
+        .any(|(i, h)| i != pos && h.name == input.name)
+    {
+        return Err(format!("a host named \"{}\" already exists", input.name));
+    }
+    // Take the new name first so `upsert`'s by-name match lands on this very record:
+    // every backend-only field then rides through the existing preservation machinery.
+    hosts[pos].name = input.name.clone();
+    upsert(hosts, input, None);
+    Ok(())
+}
+
 /// Load the manual host list, apply `mutate`, and write it back off the async worker
 /// (parsing + atomic write are blocking I/O). `save_hosts` re-filters to manual, so
 /// SSH-config imports are never persisted (tech-gui.md §4.2).
 /// Read-modify-write the persistent manual host list (`hosts.toml`) on a blocking
 /// task. Shared by the host CRUD commands and the PuTTY import (issue #88).
+/// The mutator may refuse (issue #55: a rename of an unknown or taken name), in which
+/// case nothing is written and the message surfaces as the command error.
 pub(crate) async fn persist(
-    mutate: impl FnOnce(&mut Vec<Host>) + Send + 'static,
+    mutate: impl FnOnce(&mut Vec<Host>) -> Result<(), String> + Send + 'static,
 ) -> Result<(), CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut hosts = load_hosts()?;
-        mutate(&mut hosts);
-        save_hosts(&hosts)
+        let mut hosts = load_hosts().map_err(|e| e.to_string())?;
+        mutate(&mut hosts)?;
+        save_hosts(&hosts).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| CommandError {
@@ -244,6 +329,7 @@ mod tests {
             environment: None,
             read_only: None,
             default_tmux_session: None,
+            rename_from: None,
         }
     }
 
@@ -416,6 +502,106 @@ mod tests {
         edit.password = Some("rotated".to_string());
         upsert(&mut hosts, edit, None);
         assert_eq!(hosts[0].password.as_deref(), Some("rotated"));
+    }
+
+    #[test]
+    fn rename_moves_a_manual_host_under_its_new_name_in_place() {
+        // Issue #55: a rename is the stored record taking a new name, not an append —
+        // delete + re-add is exactly what this replaces.
+        let mut hosts = vec![Host {
+            name: "old-name".to_string(),
+            hostname: "example.com".to_string(),
+            source: HostSource::Manual,
+            ..Host::default()
+        }];
+        let mut edit = input("new-name");
+        edit.hostname = "renamed.example.com".to_string();
+        assert!(rename(&mut hosts, edit, "old-name").is_ok());
+        assert_eq!(hosts.len(), 1, "a rename is in-place, not an append");
+        assert_eq!(hosts[0].name, "new-name");
+        assert_eq!(hosts[0].hostname, "renamed.example.com");
+    }
+
+    #[test]
+    fn rename_preserves_every_backend_only_field() {
+        // The whole point of issue #55: renaming must not drop what the edit form
+        // cannot observe — stored secret, key paths, dynamic forwards, proxy jump,
+        // monitoring mode and key-setup metadata all ride through.
+        let mut hosts = vec![Host {
+            name: "web".to_string(),
+            password: Some("keep-me".to_string()),
+            identity_file: Some("/keys/id".to_string()),
+            certificate_file: Some("/keys/id-cert.pub".to_string()),
+            proxy_jump: Some("bastion".to_string()),
+            identities_only: true,
+            key_setup_date: Some("2026-01-01".to_string()),
+            password_auth_disabled: Some(true),
+            dynamic_forwards: vec!["1080".parse().expect("port")],
+            monitoring: MonitorMode::TcpPort,
+            monitor_port: Some(8443),
+            source: HostSource::Manual,
+            ..Host::default()
+        }];
+        assert!(rename(&mut hosts, input("renamed"), "web").is_ok());
+        let h = &hosts[0];
+        assert_eq!(h.name, "renamed");
+        assert_eq!(h.password.as_deref(), Some("keep-me"));
+        assert_eq!(h.identity_file.as_deref(), Some("/keys/id"));
+        assert_eq!(h.certificate_file.as_deref(), Some("/keys/id-cert.pub"));
+        assert_eq!(h.proxy_jump.as_deref(), Some("bastion"));
+        assert!(h.identities_only);
+        assert_eq!(h.key_setup_date.as_deref(), Some("2026-01-01"));
+        assert_eq!(h.password_auth_disabled, Some(true));
+        assert_eq!(h.dynamic_forwards.len(), 1);
+        assert_eq!(h.monitoring, MonitorMode::TcpPort);
+        assert_eq!(h.monitor_port, Some(8443));
+    }
+
+    #[test]
+    fn rename_keeps_the_ssh_config_origin_so_the_import_stays_hidden() {
+        // Renaming an adopted import must not resurrect the `~/.ssh/config` entry:
+        // `original_ssh_host` is what keeps `merge_hosts` dropping it.
+        let mut hosts = vec![Host {
+            name: "internal".to_string(),
+            original_ssh_host: Some("internal".to_string()),
+            source: HostSource::Manual,
+            ..Host::default()
+        }];
+        assert!(rename(&mut hosts, input("renamed"), "internal").is_ok());
+        assert_eq!(hosts[0].original_ssh_host.as_deref(), Some("internal"));
+    }
+
+    #[test]
+    fn rename_refuses_a_name_another_manual_host_already_uses() {
+        // Mirrors the frontend's duplicate guard: silently merging two hosts under
+        // one name would lose a record.
+        let mut hosts = vec![
+            Host {
+                name: "a".to_string(),
+                ..Host::default()
+            },
+            Host {
+                name: "b".to_string(),
+                ..Host::default()
+            },
+        ];
+        let err = rename(&mut hosts, input("b"), "a").unwrap_err();
+        assert!(err.contains("already exists"), "unexpected error: {err}");
+        assert_eq!(hosts.len(), 2);
+    }
+
+    #[test]
+    fn rename_of_an_unknown_record_is_an_error_not_a_duplicate_append() {
+        // An SSH-config-sourced name never reaches here with a record (save_host
+        // rejects it from the cache first); this covers a stale cache or a concurrent
+        // delete — appending under the new name would silently duplicate.
+        let mut hosts = vec![Host {
+            name: "a".to_string(),
+            ..Host::default()
+        }];
+        let err = rename(&mut hosts, input("ghost"), "missing").unwrap_err();
+        assert!(err.contains("missing"), "unexpected error: {err}");
+        assert_eq!(hosts.len(), 1, "nothing was appended");
     }
 
     #[test]

@@ -110,8 +110,9 @@ test('edits a manual host in place', async ({ page }) => {
   const editor = page.getByRole('dialog', { name: 'Edit host' });
   await expect(editor).toBeVisible();
 
-  // The name is the on-disk key: fixed on edit.
-  await expect(editor.getByLabel(/^Name/)).toHaveAttribute('readonly', '');
+  // Manual hosts are renamable in place (#55): the Name field is editable here,
+  // unlike before when it was pinned to the on-disk key.
+  await expect(editor.getByLabel(/^Name/)).not.toHaveAttribute('readonly');
 
   const hostname = editor.getByLabel('Hostname / IP');
   await hostname.fill('web-1b.example.com');
@@ -119,6 +120,20 @@ test('edits a manual host in place', async ({ page }) => {
 
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByTitle('deploy@web-1b.example.com:22')).toBeVisible();
+});
+
+test("keeps an imported host's name locked on edit", async ({ page }) => {
+  await boot(page);
+
+  await page.getByRole('button', { name: 'Edit imported' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit host' });
+  await expect(editor).toBeVisible();
+
+  // Imported hosts keep their ~/.ssh/config key: the Name stays fixed (the app
+  // never writes that file), marked "(fixed)" with an explanatory title.
+  const name = editor.getByLabel(/^Name/);
+  await expect(name).toHaveAttribute('readonly', '');
+  await expect(name).toHaveAttribute('title', /never writes that file/);
 });
 
 test.describe('on Linux', () => {
@@ -188,6 +203,31 @@ test('an SSH-config host is adopted by editing it', async ({ page }) => {
   await expect(page.getByTitle('root@adopted.example.com:22')).toBeVisible();
   await expect(page.getByText('ssh config')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Delete imported' })).toHaveCount(1);
+});
+
+test('narrows the grid with tag filter chips', async ({ page }) => {
+  await boot(page);
+  const card = (name: string) => page.getByText(name, { exact: true });
+
+  // One chip per distinct tag across all hosts; clicking one keeps only hosts carrying it.
+  await expect(page.getByRole('button', { name: 'Filter by tag api' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filter by tag api' }).click();
+  await expect(card('api-1')).toBeVisible();
+  await expect(card('web-1')).toHaveCount(0);
+  await expect(card('imported')).toHaveCount(0);
+
+  // Any selected tag matches: adding "prod" brings web-1 back.
+  await page.getByRole('button', { name: 'Filter by tag prod' }).click();
+  await expect(page.getByRole('button', { name: 'Remove the api filter' })).toBeVisible();
+  await expect(card('web-1')).toBeVisible();
+  await expect(card('imported')).toHaveCount(0);
+
+  // Removing one chip keeps the other; Clear drops every selection.
+  await page.getByRole('button', { name: 'Remove the api filter' }).click();
+  await expect(card('web-1')).toBeVisible(); // still narrowed by prod
+  await page.getByRole('button', { name: 'Clear all tag filters' }).click();
+  await expect(card('imported')).toBeVisible();
+  await expect(card('api-1')).toBeVisible();
 });
 
 test('View options groups hosts under their first tag', async ({ page }) => {

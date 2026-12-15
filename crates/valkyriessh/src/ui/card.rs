@@ -11,8 +11,8 @@ use ratatui::{
     Frame,
 };
 
-use crate::ui::theme::threshold_color;
 use crate::ui::theme::Theme;
+use valkyriessh_core::config::app_config::ThresholdConfig;
 use valkyriessh_core::event::{DetectedService, Metrics, ServiceKind};
 use valkyriessh_core::ssh::client::{ConnectionStatus, MonitorMode};
 use valkyriessh_core::ssh::tunnel::TunnelStatus;
@@ -95,13 +95,15 @@ fn reachability_line(status: Option<&ConnectionStatus>, port: Option<u16>) -> (S
 /// Render a single server card into `rect`.
 ///
 /// `is_selected` highlights the card border using the active theme accent
-/// colour and uses thick double borders.
+/// colour and uses thick double borders. `thresholds` carries the configured
+/// metric warn/crit levels (issue #53, `[thresholds]` config section).
 pub fn render_card(
     frame: &mut Frame,
     rect: Rect,
     data: &CardData<'_>,
     is_selected: bool,
     theme: &Theme,
+    thresholds: &ThresholdConfig,
 ) {
     let host_name = data.host_name;
     let hostname = data.hostname;
@@ -220,7 +222,7 @@ pub fn render_card(
         let cpu = metrics.and_then(|m| m.cpu_percent);
         let ram = metrics.and_then(|m| m.ram_percent);
         frame.render_widget(
-            Paragraph::new(render_cpu_ram_line(cpu, ram, theme)),
+            Paragraph::new(render_cpu_ram_line(cpu, ram, theme, thresholds)),
             rows[1],
         );
 
@@ -230,9 +232,9 @@ pub fn render_card(
         let uptime_str = metrics.and_then(|m| m.uptime.as_deref()).unwrap_or("");
         frame.render_widget(
             Paragraph::new(if gpu.is_some() {
-                render_labeled_metric_uptime_line("GPU: ", gpu, uptime_str, theme)
+                render_labeled_metric_uptime_line("GPU: ", gpu, uptime_str, theme, thresholds)
             } else {
-                render_labeled_metric_uptime_line("DSK: ", disk, uptime_str, theme)
+                render_labeled_metric_uptime_line("DSK: ", disk, uptime_str, theme, thresholds)
             }),
             rows[2],
         );
@@ -300,7 +302,12 @@ pub fn render_card(
 // ---------------------------------------------------------------------------
 
 /// Render CPU + RAM on one line: "CPU: ████░░ 73%  RAM: ████░░ 68%"
-fn render_cpu_ram_line(cpu: Option<f64>, ram: Option<f64>, theme: &Theme) -> Line<'static> {
+fn render_cpu_ram_line(
+    cpu: Option<f64>,
+    ram: Option<f64>,
+    theme: &Theme,
+    thresholds: &ThresholdConfig,
+) -> Line<'static> {
     let mut spans = Vec::new();
 
     // CPU part with compact bar
@@ -312,7 +319,7 @@ fn render_cpu_ram_line(cpu: Option<f64>, ram: Option<f64>, theme: &Theme) -> Lin
         let bar_width = 6;
         let filled = ((pct / 100.0) * bar_width as f64).round() as usize;
         let filled = filled.min(bar_width);
-        let color = threshold_color(pct);
+        let color = crate::ui::theme::threshold_color_with(pct, thresholds);
         if filled > 0 {
             spans.push(Span::styled("█".repeat(filled), Style::default().fg(color)));
         }
@@ -341,7 +348,7 @@ fn render_cpu_ram_line(cpu: Option<f64>, ram: Option<f64>, theme: &Theme) -> Lin
         let bar_width = 6;
         let filled = ((pct / 100.0) * bar_width as f64).round() as usize;
         let filled = filled.min(bar_width);
-        let color = threshold_color(pct);
+        let color = crate::ui::theme::threshold_color_with(pct, thresholds);
         if filled > 0 {
             spans.push(Span::styled("█".repeat(filled), Style::default().fg(color)));
         }
@@ -368,6 +375,7 @@ fn render_labeled_metric_uptime_line(
     metric: Option<f64>,
     uptime: &str,
     theme: &Theme,
+    thresholds: &ThresholdConfig,
 ) -> Line<'static> {
     let mut spans = Vec::new();
 
@@ -379,7 +387,7 @@ fn render_labeled_metric_uptime_line(
         let bar_width = 6;
         let filled = ((pct / 100.0) * bar_width as f64).round() as usize;
         let filled = filled.min(bar_width);
-        let color = threshold_color(pct);
+        let color = crate::ui::theme::threshold_color_with(pct, thresholds);
         if filled > 0 {
             spans.push(Span::styled("█".repeat(filled), Style::default().fg(color)));
         }

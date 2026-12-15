@@ -80,9 +80,10 @@
     return `${bracketed(maskAddress(raw.slice(0, i).replace(/^\[(.*)\]$/, '$1')))}${raw.slice(i)}`;
   }
 
-  // The name is the on-disk key; a rename can't carry backend-only secrets across the
-  // boundary (§3.4), so on edit it is immutable — rename by delete + re-add. Focus the
-  // first editable field accordingly.
+  // On edit of a manual host the name is editable: submitting carries `renameFrom`, and
+  // the backend moves the record plus its vault entry under the new name server-side, so
+  // secrets and backend-only fields survive (§3.4, issue #55) — no delete + re-add. An
+  // SSH-config import stays fixed. Focus the first editable field accordingly.
   onMount(() => (mode === 'add' ? nameEl : hostnameMasked ? userEl : hostnameEl)?.focus());
 
   async function save(): Promise<void> {
@@ -90,6 +91,11 @@
     if (!result.ok) {
       error = result.error;
       return;
+    }
+    // Issue #55: a changed name on a manual edit is an in-place rename — the original
+    // name rides along so the backend can move the vault entry with it.
+    if (mode === 'edit' && !imported && previousName && result.input.name !== previousName) {
+      result.input.renameFrom = previousName;
     }
     error = null;
     saving = true;
@@ -105,6 +111,10 @@
   // On edit the DTO omits identity/password (§3.4), so the fields start blank and mean
   // "keep the stored value"; on add they mean "none".
   const secretHint = $derived(mode === 'edit' ? 'Leave blank to keep the current value' : undefined);
+
+  // Issue #55: an SSH-config import keeps its `~/.ssh/config` name — ValkyrieSSH never
+  // writes that file, so a rename there is not possible. Manual hosts rename in place.
+  const nameImmutable = $derived(mode === 'edit' && imported);
 
   const label = 'block space-y-1 text-xs font-medium text-muted';
   const forwardGrid = 'grid grid-cols-[8.5rem,1fr,4.5rem,1.75rem] items-center gap-2';
@@ -139,14 +149,18 @@
         </p>
       {/if}
       <label class={label}>
-        <span>Name {mode === 'edit' ? '(fixed)' : ''}</span>
+        <span>Name {nameImmutable ? '(fixed)' : ''}</span>
         <input
           bind:this={nameEl}
           bind:value={fields.name}
-          class="{field} {mode === 'edit' ? 'cursor-not-allowed text-muted' : ''}"
+          class="{field} {nameImmutable ? 'cursor-not-allowed text-muted' : ''}"
           placeholder="web-prod-1"
-          readonly={mode === 'edit'}
-          title={mode === 'edit' ? 'To rename, delete this host and add it again' : undefined}
+          readonly={nameImmutable}
+          title={
+            nameImmutable
+              ? 'Imported hosts keep their ~/.ssh/config name — ValkyrieSSH never writes that file, so they cannot be renamed here.'
+              : undefined
+          }
         />
       </label>
 

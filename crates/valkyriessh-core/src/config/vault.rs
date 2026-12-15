@@ -29,9 +29,9 @@ use anyhow::Result;
 
 /// Blob magic prefix: "VSK1" (ValkyrieSSH vault, format version 1).
 const MAGIC: [u8; 4] = *b"VSK1";
-const SALT_LEN: usize = 16;
+pub(crate) const SALT_LEN: usize = 16;
 /// AES-GCM nonce size (matches `ring::aead::NONCE_LEN`).
-const NONCE_LEN: usize = 12;
+pub(crate) const NONCE_LEN: usize = 12;
 /// Minimum blob length: header + at least the GCM tag over an empty payload.
 const MIN_BLOB_LEN: usize = MAGIC.len() + SALT_LEN + NONCE_LEN + 16;
 
@@ -39,7 +39,7 @@ const MIN_BLOB_LEN: usize = MAGIC.len() + SALT_LEN + NONCE_LEN + 16;
 const ARGON2_MIB_KB: u32 = 19 * 1024; // m_cost in KiB ≈ 19 MiB
 const ARGON2_T_COST: u32 = 3;
 const ARGON2_P_COST: u32 = 1;
-const KEY_LEN: usize = 32;
+pub(crate) const KEY_LEN: usize = 32;
 
 /// Everything that can go wrong talking to a vault.
 #[derive(Debug, thiserror::Error)]
@@ -234,7 +234,7 @@ impl SecretStore for FileVault {
 }
 
 /// argon2id KDF: master password + per-vault salt → 32-byte AES key.
-fn derive_key(master: &str, salt: &[u8]) -> Result<[u8; KEY_LEN], VaultError> {
+pub(crate) fn derive_key(master: &str, salt: &[u8]) -> Result<[u8; KEY_LEN], VaultError> {
     let params = argon2::Params::new(ARGON2_MIB_KB, ARGON2_T_COST, ARGON2_P_COST, Some(KEY_LEN))
         .map_err(|_| VaultError::UnlockFailed)?;
     let argon2 = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
@@ -298,18 +298,18 @@ fn split_header(blob: &[u8]) -> Result<(&[u8], &[u8]), VaultError> {
     Ok((salt, ct))
 }
 
-fn ring_aead_key(key: &[u8; KEY_LEN]) -> Result<ring::aead::LessSafeKey, VaultError> {
+pub(crate) fn ring_aead_key(key: &[u8; KEY_LEN]) -> Result<ring::aead::LessSafeKey, VaultError> {
     let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, key)
         .map_err(|_| VaultError::Corrupted)?;
     Ok(ring::aead::LessSafeKey::new(unbound))
 }
 
-fn ring_nonce(bytes: &[u8]) -> Result<ring::aead::Nonce, VaultError> {
+pub(crate) fn ring_nonce(bytes: &[u8]) -> Result<ring::aead::Nonce, VaultError> {
     // Our own bytes; length is fixed at NONCE_LEN by construction.
     ring::aead::Nonce::try_assume_unique_for_key(bytes).map_err(|_| VaultError::Corrupted)
 }
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
     // getrandom's Error is a raw-OS-error wrapper, not a std error; a failure
     // here means the OS entropy source is gone and nothing sane can proceed.

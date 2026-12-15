@@ -118,6 +118,16 @@ pub struct Host {
     pub name: String,
     /// Hostname or IP address to connect to.
     pub hostname: String,
+    /// Further public addresses this host can be reached by, tried in declared
+    /// order when connecting (#60, one logical server behind several IPs).
+    /// Optional and empty for every entry written before it existed — those
+    /// keep the single-address [`Self::hostname`] semantics. When set, the
+    /// list replaces `hostname` as the dial targets; `hostname` stays the
+    /// display name and the known_hosts fallback. Only connect-level failures
+    /// (TCP refused/unreachable, timeout) fall through to the next address —
+    /// a host-key mismatch or a credential refusal surfaces immediately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
     /// SSH user. Defaults to `"root"` when not specified.
     #[serde(default = "default_user")]
     pub user: String,
@@ -208,6 +218,12 @@ pub struct Host {
     /// forced TTY regardless (the command runs on the PTY channel).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force_tty: bool,
+    /// When enabled, the stored host password may be auto-filled into remote
+    /// `sudo` prompts in terminal tabs (issue #59). Phase 1 ships only this
+    /// config knob — default-off, per-host opt-in; the PTY-side behavior is
+    /// gated on the design review in `docs/design/sudo-autofill.md`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sudo_autofill: bool,
 
     // -----------------------------------------------------------------------
     // Auto SSH Key Setup metadata
@@ -248,6 +264,7 @@ impl Default for Host {
         Self {
             name: String::new(),
             hostname: String::new(),
+            addresses: Vec::new(),
             user: default_user(),
             port: default_port(),
             identity_file: None,
@@ -270,9 +287,41 @@ impl Default for Host {
             forward_agent: false,
             remote_command: None,
             force_tty: false,
+            sudo_autofill: false,
             key_setup_date: None,
             password_auth_disabled: None,
         }
+    }
+}
+
+impl Host {
+    /// The addresses to dial when connecting, in order (#60).
+    ///
+    /// A single-address entry — every `~/.ssh/config` import and every manual
+    /// host written before `addresses` existed — yields just [`Self::hostname`],
+    /// unchanged. An entry with an address list yields its declared addresses,
+    /// trimmed and de-duplicated; a degenerate all-blank list falls back to the
+    /// hostname so a malformed file never leaves the host unreachable-by-design.
+    pub fn connect_candidates(&self) -> Vec<String> {
+        let source: &[String] = if self.addresses.is_empty() {
+            std::slice::from_ref(&self.hostname)
+        } else {
+            &self.addresses
+        };
+        let mut seen: Vec<&str> = Vec::with_capacity(source.len());
+        let mut candidates: Vec<String> = Vec::with_capacity(source.len());
+        for address in source {
+            let trimmed = address.trim();
+            if trimmed.is_empty() || seen.contains(&trimmed) {
+                continue;
+            }
+            seen.push(trimmed);
+            candidates.push(trimmed.to_string());
+        }
+        if candidates.is_empty() {
+            candidates.push(self.hostname.clone());
+        }
+        candidates
     }
 }
 
@@ -338,6 +387,28 @@ mod tests {
         let back: Host = toml::from_str(&written).expect("parse back");
         assert_eq!(back.remote_command.as_deref(), Some("/bin/sh -l"));
         assert!(back.force_tty);
+    }
+
+    /// Issue #59 (phase 1): a `hosts.toml` written before `sudo_autofill`
+    /// existed still parses, an untouched host never gains the key on disk, and
+    /// a set value round-trips.
+    #[test]
+    fn sudo_autofill_round_trips_and_stays_absent_when_unset() {
+        let host: Host = toml::from_str("name = \"web\"\nhostname = \"10.0.0.1\"\n")
+            .expect("a host without the #59 field still parses");
+        assert!(!host.sudo_autofill);
+
+        let written = toml::to_string(&host).expect("serialize");
+        assert!(!written.contains("sudo_autofill"), "{written}");
+
+        let host: Host =
+            toml::from_str("name = \"box\"\nhostname = \"10.0.0.2\"\nsudo_autofill = true\n")
+                .expect("sudo_autofill = true parses");
+        assert!(host.sudo_autofill);
+
+        let written = toml::to_string(&host).expect("serialize");
+        let back: Host = toml::from_str(&written).expect("parse back");
+        assert!(back.sudo_autofill);
     }
 
     /// Issue #148: a `hosts.toml` written before `certificate_file` existed still
@@ -441,5 +512,56 @@ mod tests {
             check_multi_host_policy(&[prod, ro], true),
             Err(MultiHostPolicyError::ReadOnlyHosts(vec!["ro-1".into()]))
         );
+    }
+
+    /// Every entry written before `addresses` existed — manual hosts and ssh-config
+    /// imports alike — must parse unchanged and keep single-address semantics.
+    #[test]
+    fn a_legacy_single_address_entry_parses_unchanged() {
+        let host: Host = toml::from_str("name = \"web\"\nhostname = \"10.0.0.1\"\n")
+            .expect("a host without the addresses field still parses");
+        assert!(host.addresses.is_empty());
+        assert_eq!(host.connect_candidates(), vec!["10.0.0.1".to_string()]);
+
+        // Saving it back must not add the field to the file.
+        let written = toml::to_string(&host).expect("serialize");
+        assert!(!written.contains("addresses"), "{written}");
+    }
+
+    /// A multi-address entry round-trips through `hosts.toml` and its candidates
+    /// come back in the declared order (#60).
+    #[test]
+    fn a_multi_address_entry_round_trips_in_declared_order() {
+        let host: Host = toml::from_str(
+            "name = \"gw\"\nhostname = \"gw.example.com\"\naddresses = [\"203.0.113.10\", \"203.0.113.11\", \"203.0.113.10\"]\n",
+        )
+        .expect("a multi-address host parses");
+        assert_eq!(host.hostname, "gw.example.com");
+        // Duplicates collapse; the declared order is kept.
+        assert_eq!(
+            host.connect_candidates(),
+            vec!["203.0.113.10".to_string(), "203.0.113.11".to_string()]
+        );
+
+        let written = toml::to_string(&host).expect("serialize");
+        let back: Host = toml::from_str(&written).expect("parse back");
+        assert_eq!(back.addresses, host.addresses);
+        assert_eq!(back.connect_candidates(), host.connect_candidates());
+    }
+
+    /// Whitespace is trimmed and a degenerate all-blank list falls back to the
+    /// hostname rather than leaving nothing to dial.
+    #[test]
+    fn address_lists_are_trimmed_and_never_empty() {
+        let host: Host = toml::from_str(
+            "name = \"x\"\nhostname = \"10.0.0.9\"\naddresses = [\" 10.0.0.9 \", \"\", \"  \"]\n",
+        )
+        .expect("parses");
+        assert_eq!(host.connect_candidates(), vec!["10.0.0.9".to_string()]);
+
+        let blank: Host =
+            toml::from_str("name = \"y\"\nhostname = \"h\"\naddresses = [\"\", \" \"]\n")
+                .expect("parses");
+        assert_eq!(blank.connect_candidates(), vec!["h".to_string()]);
     }
 }

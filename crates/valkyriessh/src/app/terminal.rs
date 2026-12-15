@@ -247,7 +247,12 @@ impl App {
         // Reserve cols: pane border left+right (2) = 2.
         let pty_rows = rows.saturating_sub(4);
         let pty_cols = cols.saturating_sub(2);
-        let mgr = self.pty_manager.get_or_insert_with(PtyManager::new);
+        // OSC 52 clipboard writes (#58) are scanned on the TUI path when enabled;
+        // the GUI front end routes them inside xterm.js instead.
+        let osc52 = self.config.general.osc52_enabled;
+        let mgr = self
+            .pty_manager
+            .get_or_insert_with(move || PtyManager::new().with_osc52(osc52));
         match mgr.open(&host, pty_cols, pty_rows, self.core_tx.clone()) {
             Ok(session_id) => {
                 let Some(parser) = mgr.parser_for(session_id) else {
@@ -317,7 +322,10 @@ impl App {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
         let pty_rows = rows.saturating_sub(4);
         let pty_cols = cols.saturating_sub(2);
-        let mgr = self.pty_manager.get_or_insert_with(PtyManager::new);
+        let osc52 = self.config.general.osc52_enabled;
+        let mgr = self
+            .pty_manager
+            .get_or_insert_with(move || PtyManager::new().with_osc52(osc52));
 
         match mgr.open(&host, pty_cols, pty_rows, self.core_tx.clone()) {
             Ok(session_id) => {

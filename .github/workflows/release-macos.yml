@@ -23,6 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
 
+      - name: Verify release tag matches workspace version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::Release tag v$tag does not match workspace version $version"
+            exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -59,9 +69,18 @@ jobs:
       - name: Bundle GUI DMGs (arm64 + x86_64)
         run: |
           version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          shopt -s nullglob
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            # The target cache includes old bundle outputs. Never select a DMG
+            # left behind by a previous run, even when the version is unchanged.
+            rm -rf "target/${target}/release/bundle"
             cargo tauri build --config crates/valkyriessh-gui/tauri.conf.json --target "$target" --bundles dmg -- --locked
             dmg=("target/${target}/release/bundle/dmg/"*"${version}"*.dmg)
+            if [ "${#dmg[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one DMG for ${target} version ${version}; found ${#dmg[@]}"
+              printf 'Candidate: %s\n' "${dmg[@]}"
+              exit 1
+            fi
             cp "${dmg[0]}" "artifacts/ValkyrieSSH-${target}.dmg"
           done
           cd artifacts

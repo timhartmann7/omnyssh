@@ -101,6 +101,15 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install frontend dependencies (ui)
+        # tauri.conf.json's beforeBuildCommand runs `npm run build` with cwd=ui/,
+        # so vite must be installed before the tauri build — a fresh CI checkout
+        # has no node_modules. Without this the debug-APK job fails with
+        # "vite: not found" (exit 127), as it did on main's first run. Mirrors
+        # the frontend leg of ci.yml (`npm ci` in crates/valkyriessh-gui/ui).
+        working-directory: crates/valkyriessh-gui/ui
+        run: npm ci
+
       - name: Install tauri-cli (pinned)
         # Gradle's RustPlugin invokes `cargo tauri android android-studio-script`,
         # so the cargo-subcommand install is required (npm-installed CLI alone

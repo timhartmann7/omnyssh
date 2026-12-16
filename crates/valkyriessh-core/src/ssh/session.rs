@@ -411,6 +411,36 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+// ---------------------------------------------------------------------------
+// KeyLoadFailed
+// ---------------------------------------------------------------------------
+
+/// The host's own identity file could not be loaded at all (issue #167): a bad
+/// path, an unreadable file, or a key type russh cannot use. Unlike [`Refused`]
+/// this is a local setup problem the server never heard of — the login must say
+/// so instead of collapsing into "no key was accepted".
+#[derive(Debug)]
+pub(crate) struct KeyLoadFailed {
+    message: String,
+}
+
+impl KeyLoadFailed {
+    fn new(path: &str, reason: &anyhow::Error) -> Self {
+        // The reason goes last: frontends cut messages at the first ':', and a
+        // Windows path has one. `err`'s Display already names the path.
+        let message = format!("SSH key could not be loaded from {path}: {reason:#}");
+        Self { message }
+    }
+}
+
+impl fmt::Display for KeyLoadFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for KeyLoadFailed {}
+
 /// Whether `e` is, or wraps, a refused connection.
 pub(crate) fn is_refused(e: &anyhow::Error) -> bool {
     e.chain().any(|cause| {
@@ -1384,9 +1414,12 @@ where
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (handle, keys) = authenticate(handle, host, asking, rsa_sigs, &link.no_method).await?;
-    let encrypted_key = match keys {
+    let (encrypted_key, load_failure) = match keys {
         KeyAuth::Accepted => return Ok(handle),
-        KeyAuth::Rejected { encrypted_key } => encrypted_key,
+        KeyAuth::Rejected {
+            encrypted_key,
+            load_failure,
+        } => (encrypted_key, load_failure),
     };
     let mut first = Dialed {
         handle,
@@ -1441,6 +1474,19 @@ where
     // A locked identity file is what the host is set up with: its passphrase
     // comes before any password (#97). A locked default key does not hold up a
     // password prompt — it may not be a key this server takes.
+    // Issue #167: an identity file that cannot load at all never reaches the
+    // server, so no password can fix it — the failure is named here instead of
+    // being folded into "no key was accepted". A locked default key does not
+    // hold this up either; ssh(1) skips files it cannot read.
+    if let Some(err) = load_failure {
+        match err {
+            IdentityError::Load { path, source } => {
+                return Err(KeyLoadFailed::new(&path, &source).into())
+            }
+            // note_encrypted only stores Load errors here; anything else is a bug.
+            other => return Err(anyhow!("internal: unexpected load failure {other}")),
+        }
+    }
     let locked = match encrypted_key {
         Some((path, true)) => return Err(PassphraseRequired::new(path, key).into()),
         Some((path, false)) => Some(path),
@@ -1694,6 +1740,11 @@ enum KeyAuth {
     /// passphrase, and whether it is the host's own identity file.
     Rejected {
         encrypted_key: Option<(String, bool)>,
+        /// An explicitly configured identity file that could not be loaded at
+        /// all (issue #167): a bad path, an unreadable file, or a key type
+        /// russh cannot use. Carried so the login failure names it instead of
+        /// collapsing into "no key was accepted".
+        load_failure: Option<IdentityError>,
     },
 }
 
@@ -1712,6 +1763,10 @@ async fn authenticate(
     let rsa = RsaHash::new(rsa_sigs);
     let user = host.user.clone();
     let mut encrypted_key: Option<(String, bool)> = None;
+    // Issue #167: a configured identity file that cannot be loaded is worth
+    // naming in the final error — ssh(1) does ("Error reading key file"),
+    // OmnySSH used to swallow it at debug level.
+    let mut load_failure: Option<IdentityError> = None;
 
     // 1. Try SSH agent first — it handles passphrase-protected keys and is the
     //    most common auth method for non-interactive clients.
@@ -1760,14 +1815,14 @@ async fn authenticate(
                     {
                         Ok(true) => return Ok((handle, KeyAuth::Accepted)),
                         Ok(false) => {}
-                        Err(e) => note_encrypted(&mut encrypted_key, e, true)?,
+                        Err(e) => note_encrypted(&mut encrypted_key, &mut load_failure, e, true)?,
                     }
                 }
                 None => match try_key_auth(&mut handle, &user, key_path, &mut rsa, no_method).await
                 {
                     Ok(true) => return Ok((handle, KeyAuth::Accepted)),
                     Ok(false) => {}
-                    Err(e) => note_encrypted(&mut encrypted_key, e, true)?,
+                    Err(e) => note_encrypted(&mut encrypted_key, &mut load_failure, e, true)?,
                 },
             }
         }
@@ -1777,7 +1832,13 @@ async fn authenticate(
     //    -i flag is given. Skips files that don't exist. A locked one is worth a
     //    prompt only without an identity file: ssh(1) would not offer it then.
     if host.identities_only && host.identity_file.is_some() {
-        return Ok((handle, KeyAuth::Rejected { encrypted_key }));
+        return Ok((
+            handle,
+            KeyAuth::Rejected {
+                encrypted_key,
+                load_failure,
+            },
+        ));
     }
     for key_path in default_key_paths() {
         if key_path.exists() {
@@ -1805,7 +1866,7 @@ async fn authenticate(
                         Ok(true) => return Ok((handle, KeyAuth::Accepted)),
                         Ok(false) => {}
                         Err(e) if host.identity_file.is_none() => {
-                            note_encrypted(&mut encrypted_key, e, false)?
+                            note_encrypted(&mut encrypted_key, &mut load_failure, e, false)?
                         }
                         Err(e) => stalled(e)?,
                     }
@@ -1814,7 +1875,7 @@ async fn authenticate(
                     Ok(true) => return Ok((handle, KeyAuth::Accepted)),
                     Ok(false) => {}
                     Err(e) if host.identity_file.is_none() => {
-                        note_encrypted(&mut encrypted_key, e, false)?
+                        note_encrypted(&mut encrypted_key, &mut load_failure, e, false)?
                     }
                     Err(e) => stalled(e)?,
                 },
@@ -1822,7 +1883,13 @@ async fn authenticate(
         }
     }
 
-    Ok((handle, KeyAuth::Rejected { encrypted_key }))
+    Ok((
+        handle,
+        KeyAuth::Rejected {
+            encrypted_key,
+            load_failure,
+        },
+    ))
 }
 
 /// Key + certificate login (issue #148): the same key ssh(1) would offer, signed
@@ -2049,6 +2116,7 @@ fn stalled(err: anyhow::Error) -> anyhow::Result<()> {
 
 fn note_encrypted(
     encrypted_key: &mut Option<(String, bool)>,
+    load_failure: &mut Option<IdentityError>,
     err: anyhow::Error,
     identity_file: bool,
 ) -> anyhow::Result<()> {
@@ -2057,6 +2125,14 @@ fn note_encrypted(
             if encrypted_key.is_none() {
                 *encrypted_key = Some((path.clone(), identity_file));
             }
+            Ok(())
+        }
+        // Issue #167: a configured identity file that cannot be loaded is a
+        // setup problem, not a server verdict — remember it so the login
+        // failure can name it. Only the first one counts; ssh(1) stops at the
+        // first unreadable key too.
+        Some(IdentityError::Load { .. }) if identity_file && load_failure.is_none() => {
+            *load_failure = err.downcast::<IdentityError>().ok();
             Ok(())
         }
         _ => stalled(err),
@@ -2748,6 +2824,52 @@ mod line_splitter_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Issue #167: an identity file that cannot load must be remembered and
+    // surfaced, not swallowed into "no key was accepted".
+    #[test]
+    fn a_load_failure_of_the_identity_file_is_remembered() {
+        let mut encrypted_key = None;
+        let mut load_failure = None;
+        let err = anyhow::Error::from(IdentityError::Load {
+            path: String::from("/keys/id_ed25519"),
+            source: anyhow::anyhow!("Permission denied (os error 13)"),
+        });
+        note_encrypted(&mut encrypted_key, &mut load_failure, err, true).expect("not fatal");
+        match load_failure {
+            Some(IdentityError::Load { path, .. }) => {
+                assert_eq!(path, "/keys/id_ed25519");
+            }
+            other => panic!("expected a Load error, got {other:?}"),
+        }
+        // An encrypted key is still routed to the passphrase prompt.
+        assert!(encrypted_key.is_none());
+    }
+
+    #[test]
+    fn a_default_key_load_failure_stays_swallowed() {
+        let mut encrypted_key = None;
+        let mut load_failure = None;
+        let err = anyhow::Error::from(IdentityError::Load {
+            path: String::from("/home/u/.ssh/id_rsa"),
+            source: anyhow::anyhow!("invalid format"),
+        });
+        // identity_file=false: ssh(1) skips unreadable default keys silently.
+        note_encrypted(&mut encrypted_key, &mut load_failure, err, false).expect("not fatal");
+        assert!(load_failure.is_none());
+    }
+
+    #[test]
+    fn a_load_failure_message_names_the_path_and_reason() {
+        let e = KeyLoadFailed::new(
+            "/keys/id_ed25519",
+            &anyhow::anyhow!("Permission denied (os error 13)"),
+        );
+        assert_eq!(
+            e.to_string(),
+            "SSH key could not be loaded from /keys/id_ed25519: Permission denied (os error 13)"
+        );
+    }
 
     #[test]
     fn a_locked_key_stays_recognisable_through_a_jump_host() {

@@ -12,6 +12,8 @@ import type {
   AiConnectionTestDto,
   AiDiagnosticsDto,
   AiHealthDto,
+  AiProposalApplyDto,
+  AiProposalDto,
   ConfirmationsConfigDto,
   CloudSyncStatusDto,
   DiagnosticsReportDto,
@@ -730,6 +732,35 @@ export async function testAiConnection(
 /** Deterministic built-in help — every check derives locally, no model needed. */
 export async function getAiDiagnostics(): Promise<AiDiagnosticsDto> {
   const res = await commands.aiDiagnostics();
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// Proposed changes with a per-change approval gate (issue 107). Model output never
+// writes settings: `checkAssistantProposals` turns fenced proposal blocks in one
+// reply into allowlist-validated review rows, and `applyApprovedProposal` persists
+// exactly ONE row after the backend re-reads config and re-validates. The apply
+// call carries the current value shown at review time so a drifted setting is
+// refused server-side — the gate cannot be steered from the model side.
+// ---------------------------------------------------------------------------
+
+/** Review rows for the proposal blocks in one reply; rejects with the backend's message. */
+export async function checkAssistantProposals(replyText: string): Promise<AiProposalDto[]> {
+  const res = await commands.aiCheckProposals(replyText);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Persist ONE approved proposal. `expectedCurrent` is the value shown at review, so
+ * a setting that changed since review refuses the apply. Never batch — one path per
+ * call. Rejects with the backend's message. */
+export async function applyApprovedProposal(
+  path: string,
+  proposedJson: string,
+  expectedCurrent: string | null,
+): Promise<AiProposalApplyDto> {
+  const res = await commands.aiApplyApproved(path, proposedJson, expectedCurrent);
   if (res.status === "error") throw new Error(res.error.message);
   return res.data;
 }

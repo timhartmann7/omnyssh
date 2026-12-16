@@ -1014,6 +1014,42 @@ impl From<AiDiagnostics> for AiDiagnosticsDto {
         }
     }
 }
+
+/// One proposed settings change extracted from untrusted model output (issue 107,
+/// remainder). This is a *review row*, never an applied change: `valid` says whether
+/// the core allowlist accepted it, and only an explicit per-row user approval may
+/// turn it into a write via `ai_apply_approved`. Every field is plain data — no
+/// secret can ride along because only allowlisted (non-secret) paths reach here.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProposalDto {
+    /// Dotted settings path the model proposed (allowlist-checked server-side).
+    pub path: String,
+    /// Current on-disk value, formatted for display and for the apply-time drift
+    /// comparison. Empty when the path is not an allowlisted setting.
+    pub current_value: String,
+    /// The sanitized proposed value (JSON-encoded) or `None` with a rejection reason.
+    pub proposed_value: Option<String>,
+    /// Length-capped, control-char-stripped rationale from the model — data only.
+    pub reason: String,
+    /// Risk tier derived from the path alone ("low" / "medium"); model wording can
+    /// never change it.
+    pub risk: String,
+    /// Whether validation accepted the proposal for review/approval.
+    pub valid: bool,
+    /// Typed rejection reason when `valid` is false.
+    pub rejection: Option<String>,
+}
+
+/// Result of one approved apply (`ai_apply_approved`, issue 107). One setting per
+/// call — batch application does not exist on this surface. `saved` confirms the
+/// revalidated value was persisted through the section's existing save path.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProposalApplyDto {
+    pub path: String,
+    pub saved: bool,
+}
 #[cfg(test)]
 mod tests {
     use super::*;

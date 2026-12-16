@@ -220,3 +220,56 @@ describe('sync history command wrappers (issue 106)', () => {
     await expect(previewRestore('g1', 'wrong')).rejects.toThrow(/sync key is wrong/);
   });
 });
+
+// Issue 107 proposal review rows: same fake-invoke pattern as the wrappers above.
+// The assertions pin the exact backend command names and argument casing so the
+// generated bindings stay in sync with the Rust side.
+describe('proposal command wrappers (issue 107)', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  const row = {
+    path: 'server.port',
+    currentValue: '22',
+    proposedValue: '2222',
+    reason: 'avoid conflicts',
+    risk: 'low',
+    valid: true,
+    rejection: null
+  };
+
+  it('checkAssistantProposals maps to ai_check_proposals with replyText', async () => {
+    invoke.mockResolvedValue([row]);
+    const { checkAssistantProposals } = await fresh();
+    await expect(checkAssistantProposals('Sure — here is a fence')).resolves.toEqual([row]);
+    expect(invoke).toHaveBeenCalledWith('ai_check_proposals', { replyText: 'Sure — here is a fence' });
+  });
+
+  it('applyApprovedProposal maps to ai_apply_approved with path/proposedJson/expectedCurrent', async () => {
+    invoke.mockResolvedValue({ path: 'server.port', saved: true });
+    const { applyApprovedProposal } = await fresh();
+    await expect(applyApprovedProposal('server.port', '2222', '22')).resolves.toEqual({
+      path: 'server.port',
+      saved: true
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_apply_approved', {
+      path: 'server.port',
+      proposedJson: '2222',
+      expectedCurrent: '22'
+    });
+  });
+
+  it('a drift refusal from the backend surfaces as an Error carrying its message', async () => {
+    // The generated binding returns { status: "error" } for non-Error rejections;
+    // the wrapper must turn that back into a thrown Error with the backend's text.
+    invoke.mockRejectedValue({ kind: 'invalidInput', message: 'the current value changed since review' });
+    const { applyApprovedProposal, checkAssistantProposals } = await fresh();
+    await expect(applyApprovedProposal('server.port', '2222', '22')).rejects.toThrow(
+      'the current value changed since review'
+    );
+    await expect(checkAssistantProposals('r')).rejects.toThrow(
+      'the current value changed since review'
+    );
+  });
+});

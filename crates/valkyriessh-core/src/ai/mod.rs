@@ -14,6 +14,11 @@
 
 use std::path::Path;
 
+/// Proposed-change layer for the assistant (issue 107, remainder): allowlisted
+/// setting paths, a parser for fenced JSON proposal blocks in model output, and
+/// typed validation. Pure data — no provider, no disk, no automatic application.
+pub mod proposals;
+
 use async_trait::async_trait;
 
 use crate::config::app_config::{load_app_config, AiConfig};

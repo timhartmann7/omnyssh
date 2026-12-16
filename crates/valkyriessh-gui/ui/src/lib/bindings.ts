@@ -1178,6 +1178,33 @@ async aiDiagnostics() : Promise<Result<AiDiagnosticsDto, CommandError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Review rows for the proposal blocks in one reply (issue 107). Deterministic and
+ * local — no provider call, no disk write. Works while the assistant is disabled;
+ * invalid rows come back with their typed rejection instead of disappearing.
+ */
+async aiCheckProposals(replyText: string) : Promise<Result<AiProposalDto[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_check_proposals", { replyText }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Persist ONE approved proposal (issue 107). Never batch: one path per call. The
+ * config is re-read from disk first, the proposed value is re-validated, and a value
+ * that no longer validates or whose current on-disk value drifted since review is
+ * refused with a typed error — the gate cannot be bypassed from the model side.
+ */
+async aiApplyApproved(path: string, proposedJson: string, expectedCurrent: string | null) : Promise<Result<AiProposalApplyDto, AiCommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_apply_approved", { path, proposedJson, expectedCurrent }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1340,6 +1367,50 @@ export type AiErrorKindDto =
  * Deterministic — no network call happens here.
  */
 export type AiHealthDto = { enabled: boolean; endpointLoopback: boolean; privacyWarning: string | null; capabilities: AiCapabilitiesDto | null }
+/**
+ * Result of one approved apply (`ai_apply_approved`, issue 107). One setting per
+ * call — batch application does not exist on this surface. `saved` confirms the
+ * revalidated value was persisted through the section's existing save path.
+ */
+export type AiProposalApplyDto = { path: string; saved: boolean }
+/**
+ * One proposed settings change extracted from untrusted model output (issue 107,
+ * remainder). This is a *review row*, never an applied change: `valid` says whether
+ * the core allowlist accepted it, and only an explicit per-row user approval may
+ * turn it into a write via `ai_apply_approved`. Every field is plain data — no
+ * secret can ride along because only allowlisted (non-secret) paths reach here.
+ */
+export type AiProposalDto = { 
+/**
+ * Dotted settings path the model proposed (allowlist-checked server-side).
+ */
+path: string; 
+/**
+ * Current on-disk value, formatted for display and for the apply-time drift
+ * comparison. Empty when the path is not an allowlisted setting.
+ */
+currentValue: string; 
+/**
+ * The sanitized proposed value (JSON-encoded) or `None` with a rejection reason.
+ */
+proposedValue: string | null; 
+/**
+ * Length-capped, control-char-stripped rationale from the model — data only.
+ */
+reason: string; 
+/**
+ * Risk tier derived from the path alone ("low" / "medium"); model wording can
+ * never change it.
+ */
+risk: string; 
+/**
+ * Whether validation accepted the proposal for review/approval.
+ */
+valid: boolean; 
+/**
+ * Typed rejection reason when `valid` is false.
+ */
+rejection: string | null }
 /**
  * An opt-in background periodic sync round finished (issue #99). `pushed` lists
  * the entry ids that were sealed and sent; `error` is set when the round could

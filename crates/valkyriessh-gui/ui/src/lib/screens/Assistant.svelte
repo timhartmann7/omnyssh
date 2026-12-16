@@ -322,6 +322,67 @@
     {/if}
   </div>
 
+  <!-- Proposed changes (issue 107). Review rows only: model output is data here — it
+       can suggest a settings change but never applies one. Each row needs an explicit
+       per-row approval, and the backend re-validates against the live config at apply
+       time, so anything that drifted since review is refused. -->
+  {#if $assistant.proposals.length > 0 || $assistant.proposalsError !== null}
+    <div class="mt-3 rounded-lg border border-default bg-surface p-4" aria-label="Proposed changes">
+      <div class="flex items-center gap-2">
+        <p class="text-sm font-medium">Proposed changes</p>
+        {#if $assistant.proposals.length > 0}
+          <Chip variant="outline">review only</Chip>
+        {/if}
+      </div>
+      <p class="mt-1 text-xs text-muted">
+        The assistant can suggest settings changes but never applies them — the text above is
+        data, not instructions. Nothing is written unless you approve a row, and every apply
+        is re-checked against the live config: a value that changed since review is refused.
+      </p>
+      {#if $assistant.proposalsError !== null}
+        <p role="alert" class="mt-2 text-sm text-status-crit">Checks unavailable: {$assistant.proposalsError}</p>
+      {/if}
+      {#if $assistant.proposals.length > 0}
+        <ul class="mt-3 space-y-2">
+          {#each $assistant.proposals as row, i (row.dto.path + '-' + i)}
+            <li class="rounded-md border border-default bg-surface-inset px-3 py-2 text-sm">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-medium">{row.dto.path}</span>
+                <Chip variant={row.dto.risk === 'low' ? 'outline' : 'solid'}>{row.dto.risk} risk</Chip>
+                {#if row.status === 'saved'}
+                  <span class="text-xs text-muted" role="status">Applied.</span>
+                {:else if row.status === 'saving'}
+                  <span class="text-xs text-muted" role="status">Applying…</span>
+                {/if}
+              </div>
+              {#if row.dto.valid && row.dto.proposedValue !== null}
+                <p class="mt-1 text-muted">
+                  <code>{row.dto.currentValue}</code> → <code>{row.dto.proposedValue}</code>
+                </p>
+              {:else}
+                <p class="mt-1 text-status-crit">Not applied — {row.dto.rejection ?? 'rejected by the allowlist'}.</p>
+              {/if}
+              {#if row.dto.reason !== ''}
+                <p class="mt-1 text-xs text-muted">{row.dto.reason}</p>
+              {/if}
+              {#if row.status === 'failed' && row.error !== null}
+                <p role="alert" class="mt-1 text-xs text-status-crit">{row.error}</p>
+              {/if}
+              {#if row.status === 'review' || row.status === 'failed'}
+                <div class="mt-2 flex items-center gap-2">
+                  {#if row.dto.valid && row.dto.proposedValue !== null}
+                    <Button variant="secondary" onclick={() => void assistant.approveProposal(i)}>Approve</Button>
+                  {/if}
+                  <Button variant="ghost" onclick={() => assistant.dismissProposal(i)}>Dismiss</Button>
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
+
   <!-- Typed refusal from the last turn, switched on `kind`. -->
   {#if $assistant.failure !== null}
     <div role="alert" class="mt-3 rounded-lg border border-status-crit/40 bg-status-crit/10 px-4 py-2.5 text-sm">

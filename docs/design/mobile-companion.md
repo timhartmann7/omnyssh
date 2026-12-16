@@ -49,6 +49,37 @@ with a keystore-held key. Outcome decides A1 vs A2; if both fail on iOS build
 constraints, the umbrella stays parked with v0-only documented — no half-built
 app ships.
 
+### 3.1 Prior art: Voltius (VoltiusApp/voltius) — studied 2026-12-16
+
+[Voltius](https://github.com/VoltiusApp/voltius) is an AGPL-3.0 Rust/Tauri-2 SSH/SFTP/RDP/VNC
+client (Termius alternative, ~900 stars) that **already ships a working Android app** — the same
+framework option A1 we are gating on. It is not code we can take (license differs, architecture
+differs), but its published Android findings de-risk our spike directly:
+
+- **Same core stack compiles for Android**: they run `russh 0.66` with the `ring` backend under
+  Tauri 2 on `aarch64-linux-android` — independent confirmation that our russh/ring/rustls/argon2
+  choice is mobile-viable (our own spike proved it too, PR against #96).
+- **Keystore pattern to copy (Phase C)**: hardware-backed Android Keystore via AndroidX
+  `EncryptedSharedPreferences` (`MasterKey`), exposed to Rust as a `keyring-core` store over JNI
+  (`VoltiusKeychain.kt` + `keychain_android.rs`). That is exactly our "device keys in platform
+  secure storage" invariant, already proven on-device.
+- **Landmine to avoid**: tao 0.35 no longer populates `ndk_context`, so `ndk_context::android_context()`
+  panics — and a panic across the JNI boundary SIGABRTs the app. Their fix: capture VM + Context once
+  at startup via an explicit `nativeInit(context)` JNI call from `MainActivity.onCreate` and route all
+  JNI consumers through it (`android_ctx.rs`). Any Tauri-mobile work here must do the same.
+- **Android runtime gaps are a known checklist, not surprises**: their `docs/android-feature-gaps.md`
+  triages what compiles-but-breaks-at-runtime under the sandbox — unwritable `dirs::config_dir()`
+  (pin config to `app_data_dir()`), no PTY/shell spawn (local terminal must be gated off), restricted
+  `/proc`, no serial ports. Our v0/v1 only needs remote SSH + sync blobs, so most gaps are moot — but
+  the config-dir and keychain items apply to us directly.
+- **Build-chain reality**: their NDK builds run in Docker (`Dockerfile.android`); note the Android NDK
+  has no Linux-arm64 toolchain (aarch64 hosts build under QEMU, ~1 h clean) — our spike built natively
+  on x86_64 with NDK r27, which is the fast path.
+
+**Effect on the gate:** A1 (Tauri 2 mobile) now has a shipped, on-device precedent with the same
+dependency stack; the remaining unknowns shrink to build ergonomics and our own UI port. The spike's
+keystore gate can be implemented as the Voltius pattern rather than invented.
+
 ## 4. Security invariants (inherited from cloud-sync.md §2, non-negotiable)
 
 - Vault **master password never syncs**; vault **secrets never sync** — only

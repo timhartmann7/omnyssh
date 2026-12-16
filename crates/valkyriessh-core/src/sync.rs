@@ -930,7 +930,14 @@ impl SyncEngine {
     /// mirror push is reported as an error to the caller, but ordinary entry
     /// pushes never depend on it — the mirror is what makes *other devices'*
     /// previews true, so its loss degrades freshness, never correctness.
-    async fn push_manifest_mirror(&self, backend: &dyn SyncBackend, master: &str) -> Result<()> {
+    /// Public for the tracked push exits in [`crate::user_sync`] (issue #122):
+    /// they publish the mirror themselves after per-entry tracking instead of
+    /// riding [`Self::sync_with_backend`].
+    pub async fn push_manifest_mirror(
+        &self,
+        backend: &dyn SyncBackend,
+        master: &str,
+    ) -> Result<()> {
         const MAX_RACES: u32 = 6;
         for attempt in 1..=MAX_RACES {
             // 1. Read the remote mirror together with its version token.

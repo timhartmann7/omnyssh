@@ -679,10 +679,15 @@ mod tests {
         let backend = LocalDirBackend::new(tmp.path().join("remote"));
         let payloads = hosts_only(b"[[hosts]]\nname = \"alpha\"\n");
 
-        let pushed = push_allowlisted(&engine, &backend, KEY, &payloads)
+        let outcome = push_allowlisted(&engine, &backend, KEY, &payloads)
             .await
             .expect("push");
-        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(
+            outcome.is_clean(),
+            "clean hook push: {:?}",
+            outcome.warnings()
+        );
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
 
         let listed = list_history(&tmp.path().join("sync").join(HISTORY_DIR_NAME));
         assert_eq!(listed.len(), 1);

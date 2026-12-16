@@ -151,9 +151,138 @@ pub fn build_export_bundle(
     Ok(bundle)
 }
 
+/// The two durable effects of a push round, reported separately (issue #122):
+/// what reached the remote backend, and whether this machine sealed a local
+/// restore point covering it. They can diverge — entries pushed before a
+/// mid-round failure are real on the backend but would otherwise leave no
+/// history record pointing at them — so both halves travel back instead of
+/// collapsing into one success/error bit. `Err` now means *nothing landed*:
+/// partial success and restore-point failures come back as warnings inside an
+/// `Ok`.
+#[derive(Debug, Clone, Default)]
+pub struct PushOutcome {
+    /// Entry ids that reached the backend, in push order; empty when none did.
+    pub pushed: Vec<String>,
+    /// Set when a remote-side step failed *after* at least one entry landed —
+    /// the first failing entry, plus any manifest-mirror failure on top.
+    /// `None` means the remote half was fully clean.
+    pub remote_error: Option<String>,
+    /// Whether a sealed restore generation covers exactly `pushed`.
+    pub history_recorded: bool,
+    /// Why sealing failed although the push got through — surfaced as a UI
+    /// warning, never as an error return that would mask durable backend state.
+    pub history_error: Option<String>,
+}
+
+impl PushOutcome {
+    /// True when neither half reported a problem (includes no-op rounds).
+    pub fn is_clean(&self) -> bool {
+        self.remote_error.is_none() && self.history_error.is_none()
+    }
+
+    /// Human-readable warning lines for UI surfaces (issue #122): partial-push
+    /// and restore-point notices without error semantics.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(err) = &self.remote_error {
+            out.push(format!("push was only partially successful — {err}"));
+        }
+        if let Some(err) = &self.history_error {
+            out.push(format!(
+                "push succeeded but no local restore point was sealed — {err}"
+            ));
+        }
+        out
+    }
+}
+
+/// One tracked round trip (issue #122): fetch → merge → per-entry push, tracking
+/// exactly which entries landed before a mid-round backend failure. This is the
+/// same sequence [`SyncEngine::sync_with_backend`] runs, minus its blind
+/// all-or-nothing error handling: the encrypted manifest mirror is published
+/// once at least one entry got through (issues #102 and #128), and a mirror
+/// failure joins `remote_error` rather than replacing an entry failure.
+async fn push_round(
+    engine: &SyncEngine,
+    backend: &dyn crate::sync::SyncBackend,
+    master_key: &str,
+    entries: &BTreeMap<String, Vec<u8>>,
+) -> Result<(Vec<String>, Option<String>)> {
+    // Remote state first — so the merges below see what other devices did. A
+    // failure here happens before anything is pushed, so it stays a hard error.
+    if let Some(remote) = engine.fetch_remote_manifest(backend, master_key).await? {
+        engine.merge_remote(&remote).await?;
+    }
+    let mut pushed: Vec<String> = Vec::new();
+    let mut remote_error: Option<String> = None;
+    for (id, plaintext) in entries {
+        match engine.push_entry(backend, id, plaintext, master_key).await {
+            Ok(()) => pushed.push(id.clone()),
+            Err(e) => {
+                // Stop at the first failure: later entries stay local, earlier
+                // ones are already durable on the backend. Which half diverged
+                // is reported by the caller, not hidden (issue #122).
+                remote_error = Some(format!("entry {id:?}: {e}"));
+                break;
+            }
+        }
+    }
+    if !pushed.is_empty() {
+        if let Err(e) = engine.push_manifest_mirror(backend, master_key).await {
+            let mirror_err = format!("manifest mirror: {e}");
+            remote_error = Some(match remote_error {
+                None => mirror_err,
+                Some(prev) => format!("{prev}; {mirror_err}"),
+            });
+        }
+    }
+    Ok((pushed, remote_error))
+}
+
+/// Shared tail of both push exits (issue #122): decide error-vs-warning, then
+/// seal a restore generation for exactly the entries that reached the backend —
+/// a partial round records what was pushed, so those blobs stay recoverable
+/// instead of being stranded on the remote with no local history record.
+fn finish_round(
+    engine: &SyncEngine,
+    master_key: &str,
+    entries: &BTreeMap<String, Vec<u8>>,
+    pushed: Vec<String>,
+    remote_error: Option<String>,
+) -> Result<PushOutcome> {
+    if pushed.is_empty() {
+        // Nothing landed: a fully failed push keeps the old contract — `Err`,
+        // nothing recorded locally. An empty round (nothing selected/pushed)
+        // is a clean no-op.
+        return match remote_error {
+            Some(err) => Err(anyhow::anyhow!("{err}")),
+            None => Ok(PushOutcome::default()),
+        };
+    }
+    let sealed: BTreeMap<String, Vec<u8>> = entries
+        .iter()
+        .filter(|(id, _)| pushed.iter().any(|landed| landed.as_str() == id.as_str()))
+        .map(|(id, bytes)| (id.clone(), bytes.clone()))
+        .collect();
+    // Issue 106/122: seal after durability on the backend — but a sealing
+    // failure is now a warning, never an `Err` that masks the successful push.
+    let (history_recorded, history_error) =
+        match crate::sync_history::record_after_push(engine, master_key, &sealed) {
+            Ok(_) => (true, None),
+            Err(e) => (false, Some(e.to_string())),
+        };
+    Ok(PushOutcome {
+        pushed,
+        remote_error,
+        history_recorded,
+        history_error,
+    })
+}
+
 /// Push every allowlisted payload through the engine as one shared sync round
-/// trip (issue #102): fetch → merge → push entries → conflict-safe manifest
-/// mirror. Every manual push from any surface (the GUI push button, TUI) rides
+/// trip (issue #102) with per-entry tracking (issue #122): fetch → merge → push
+/// entries → conflict-safe manifest mirror, then seal a restore point for what
+/// landed. Every manual push from any surface (the GUI push button, TUI) rides
 /// this exit, so it publishes the encrypted remote manifest other devices
 /// preview against instead of leaving their previews stale. Ids outside the
 /// allowlist are rejected with a typed error — the export filter is enforced
@@ -164,20 +293,15 @@ pub async fn push_allowlisted(
     backend: &dyn crate::sync::SyncBackend,
     master_key: &str,
     payloads: &BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<String>> {
+) -> Result<PushOutcome> {
     for id in payloads.keys() {
         anyhow::ensure!(
             allowed_entry_ids().contains(&id.as_str()),
             "sync entry {id:?} is not allowlisted — refusing to push"
         );
     }
-    engine
-        .sync_with_backend(backend, master_key, payloads)
-        .await?;
-    // Issue 106: seal a local encrypted restore point now that the remote push
-    // succeeded — one hook call, recorded after durability on the backend.
-    crate::sync_history::record_after_push(engine, master_key, payloads)?;
-    Ok(payloads.keys().cloned().collect())
+    let (pushed, remote_error) = push_round(engine, backend, master_key, payloads).await?;
+    finish_round(engine, master_key, payloads, pushed, remote_error)
 }
 
 /// Push only the entries this machine selected for sync (issue #98). `selected`
@@ -186,41 +310,40 @@ pub async fn push_allowlisted(
 /// is sealed or sent — an unselected entry never leaves the machine, and its
 /// manifest entry stays untouched (other devices keep their copy). Ids outside
 /// the core allowlist are still rejected outright: selection narrows the
-/// allowlist, it never widens it.
+/// allowlist, it never widens it. The round is tracked per entry (issue #122):
+/// entries pushed before a failure are recorded in sync history, and remote/
+/// history divergence surfaces as warnings on [`PushOutcome`], not a masked `Err`.
 pub async fn push_selected(
     engine: &SyncEngine,
     backend: &dyn crate::sync::SyncBackend,
     master_key: &str,
     selected: &[String],
     payloads: &BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<String>> {
-    let mut recorded = BTreeMap::new();
-    for (id, plaintext) in payloads {
+) -> Result<PushOutcome> {
+    for id in payloads.keys() {
         anyhow::ensure!(
             allowed_entry_ids().contains(&id.as_str()),
             "sync entry {id:?} is not allowlisted — refusing to push"
         );
-        if selected.iter().any(|s| s == id) {
-            // Narrow the allowlist before sealing or sending anything.
+    }
+
+    // Build the selected subset: only these entries are sealed or sent.
+    let mut recorded = BTreeMap::new();
+    for id in selected {
+        if let Some(plaintext) = payloads.get(id) {
             recorded.insert(id.clone(), plaintext.clone());
         }
     }
 
     if recorded.is_empty() {
-        return Ok(Vec::new());
+        return Ok(PushOutcome::default());
     }
 
-    // Use the shared fetch → merge → push → conditional-mirror round trip.
-    // Calling push_entry directly updates only this machine's local manifest;
-    // it leaves the encrypted remote mirror stale for every other device.
-    engine
-        .sync_with_backend(backend, master_key, &recorded)
-        .await?;
-
-    // Issue 106: seal a restore point of exactly what went remote. Deselecting
-    // an entry keeps it out of both the backend and this local history snapshot.
-    crate::sync_history::record_after_push(engine, master_key, &recorded)?;
-    Ok(recorded.keys().cloned().collect())
+    // Use the shared tracked round trip. Calling push_entry directly would
+    // update only this machine's local manifest; it leaves the encrypted remote
+    // mirror stale for every other device.
+    let (pushed, remote_error) = push_round(engine, backend, master_key, &recorded).await?;
+    finish_round(engine, master_key, &recorded, pushed, remote_error)
 }
 
 // ---------------------------------------------------------------------------
@@ -672,10 +795,15 @@ mod tests {
             ENTRY_HOSTS.to_string(),
             hosts_payload(&[test_host("web-prod-1")]).expect("payload"),
         );
-        let pushed = push_allowlisted(&engine, &backend, "session-key", &payloads)
+        let outcome = push_allowlisted(&engine, &backend, "session-key", &payloads)
             .await
             .expect("allowlisted push");
-        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(
+            outcome.is_clean(),
+            "clean mirror push: {:?}",
+            outcome.warnings()
+        );
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
 
         // The entry itself is on the backend...
         assert!(backend
@@ -722,10 +850,15 @@ mod tests {
 
         // Only hosts is selected: settings and vault-refs stay local.
         let selected = vec![ENTRY_HOSTS.to_string()];
-        let pushed = push_selected(&engine, &backend, "session-key", &selected, &payloads)
+        let outcome = push_selected(&engine, &backend, "session-key", &selected, &payloads)
             .await
             .expect("push succeeds");
-        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(
+            outcome.is_clean(),
+            "clean selective push: {:?}",
+            outcome.warnings()
+        );
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
 
         // The backend holds exactly the hosts blob — no settings/refs blob was sealed.
         let stored: Vec<String> = std::fs::read_dir(&backend_root)
@@ -767,6 +900,193 @@ mod tests {
             .await
             .expect_err("non-allowlisted id must still be rejected");
         assert!(err.to_string().contains("not allowlisted"));
+    }
+
+    /// Test double (issue #122): a backend that fails `push` for one chosen entry
+    /// id, so a multi-entry round diverges mid-flight exactly like a flaky remote.
+    struct FailOnEntry<'a> {
+        inner: &'a crate::sync::LocalDirBackend,
+        fail_id: &'a str,
+    }
+
+    #[async_trait::async_trait]
+    impl SyncBackend for FailOnEntry<'_> {
+        async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()> {
+            if entry_id == self.fail_id {
+                return Err(anyhow::anyhow!("simulated backend failure for {entry_id}"));
+            }
+            self.inner.push(entry_id, blob).await
+        }
+
+        async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.pull(entry_id).await
+        }
+
+        async fn pull_versioned(&self, entry_id: &str) -> Result<Option<crate::sync::StoredBlob>> {
+            self.inner.pull_versioned(entry_id).await
+        }
+
+        async fn push_conditional(
+            &self,
+            entry_id: &str,
+            blob: &[u8],
+            expected: Option<&str>,
+        ) -> Result<bool> {
+            self.inner.push_conditional(entry_id, blob, expected).await
+        }
+    }
+
+    fn three_entry_bundle() -> BTreeMap<String, Vec<u8>> {
+        let mut payloads = BTreeMap::new();
+        payloads.insert(
+            ENTRY_HOSTS.to_string(),
+            b"[[hosts]]\nname = \"alpha\"\n".to_vec(),
+        );
+        payloads.insert(ENTRY_SETTINGS.to_string(), b"settings v1".to_vec());
+        payloads.insert(
+            ENTRY_VAULT_REFS.to_string(),
+            br#"{"hosts_with_secret": ["alpha"]}"#.to_vec(),
+        );
+        payloads
+    }
+
+    /// Issue #122 scenario 2 — remote write succeeds for the early entries, a
+    /// later entry fails: the pushed entries must be recorded as a restore point
+    /// (recoverable), and the failure surfaces as a warning, not a silent Err.
+    #[tokio::test]
+    async fn partial_push_records_restore_point_for_the_entries_that_landed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let engine = SyncEngine::new(&staging);
+        let backend = crate::sync::LocalDirBackend::new(tmp.path().join("remote"));
+
+        // Alphabetical push order: hosts, settings, vault-refs — fail mid-round.
+        let failing = FailOnEntry {
+            inner: &backend,
+            fail_id: ENTRY_SETTINGS,
+        };
+        let selected: Vec<String> = vec![
+            ENTRY_HOSTS.to_string(),
+            ENTRY_SETTINGS.to_string(),
+            ENTRY_VAULT_REFS.to_string(),
+        ];
+        let outcome = push_selected(
+            &engine,
+            &failing,
+            "session-key",
+            &selected,
+            &three_entry_bundle(),
+        )
+        .await
+        .expect("partial success is Ok with warnings, not Err");
+
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(
+            outcome.remote_error.is_some(),
+            "the failed entry must be reported"
+        );
+        // The restore point covers exactly what landed — hosts, not the rest.
+        assert!(outcome.history_recorded);
+        let listed = crate::sync_history::list_history(&tmp.path().join("history"));
+        assert_eq!(listed.len(), 1, "the partial push sealed one generation");
+        assert_eq!(listed[0].counts.hosts, Some(1));
+        // The warning channel carries the partial failure for the UI.
+        let warnings = outcome.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("partially successful"));
+    }
+
+    /// Issue #122 scenario 3 — backend push succeeds but the history dir is not
+    /// writable: the result must distinguish the two outcomes — durable remote
+    /// state, failed local sealing — as an Ok with a warning, never an Err that
+    /// hides what actually reached the backend.
+    #[tokio::test]
+    async fn unwritable_history_dir_is_a_warning_not_an_error() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        // record_after_push seals into <staging parent>/history — block it with a file.
+        std::fs::write(tmp.path().join("history"), b"not a directory").expect("block history dir");
+        let engine = SyncEngine::new(&staging);
+        let backend = crate::sync::LocalDirBackend::new(tmp.path().join("remote"));
+
+        let selected = vec![ENTRY_HOSTS.to_string()];
+        let outcome = push_selected(
+            &engine,
+            &backend,
+            "session-key",
+            &selected,
+            &three_entry_bundle(),
+        )
+        .await
+        .expect("history failure must not mask the successful push");
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(!outcome.history_recorded);
+        assert!(outcome.history_error.is_some());
+        assert!(!outcome.is_clean());
+        // The backend really holds the blob — that durability is not masked.
+        assert!(backend.pull(ENTRY_HOSTS).await.expect("pull").is_some());
+        assert!(outcome
+            .warnings()
+            .iter()
+            .any(|w| w.contains("restore point")));
+    }
+
+    /// Issue #122 — a fully clean push reports no warnings and sealed history;
+    /// the divergence surface stays silent when nothing diverged.
+    #[tokio::test]
+    async fn clean_push_reports_no_warnings_and_seals_history() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let engine = SyncEngine::new(&staging);
+        let backend = crate::sync::LocalDirBackend::new(tmp.path().join("remote"));
+
+        let selected = vec![ENTRY_HOSTS.to_string()];
+        let outcome = push_selected(
+            &engine,
+            &backend,
+            "session-key",
+            &selected,
+            &three_entry_bundle(),
+        )
+        .await
+        .expect("clean push");
+        assert!(outcome.is_clean(), "{:?}", outcome.warnings());
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(outcome.history_recorded);
+    }
+
+    /// Issue #122 — the old contract survives for total failure: when nothing
+    /// landed, the push is still an Err and no generation is sealed.
+    #[tokio::test]
+    async fn total_remote_failure_stays_an_error() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let staging = tmp.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let engine = SyncEngine::new(&staging);
+        let backend = crate::sync::LocalDirBackend::new(tmp.path().join("remote"));
+        let failing = FailOnEntry {
+            inner: &backend,
+            fail_id: ENTRY_HOSTS,
+        };
+
+        let selected = vec![ENTRY_HOSTS.to_string()];
+        let err = push_selected(
+            &engine,
+            &failing,
+            "session-key",
+            &selected,
+            &three_entry_bundle(),
+        )
+        .await
+        .expect_err("nothing landed — hard error");
+        assert!(err.to_string().contains("simulated backend failure"));
+        assert!(
+            !tmp.path().join("history").exists(),
+            "no generation may be sealed"
+        );
     }
 
     #[test]

@@ -818,11 +818,16 @@ export async function applySync(
   return res.data;
 }
 
-/** Push this machine's allowlisted state (hosts, settings, vault host-name refs). */
-export async function pushSync(masterKey: string): Promise<string[]> {
+/**
+ * Push this machine's allowlisted state (hosts, settings, vault host-name refs).
+ * Issue #122: a push that partially landed or missed its restore point is NOT an
+ * error — `warnings` carries those outcomes so the caller can show them beside
+ * the success notice instead of masking a diverged-but-durable result.
+ */
+export async function pushSync(masterKey: string): Promise<{ pushed: string[]; warnings: string[] }> {
   const res = await commands.syncPush(masterKey);
   if (res.status === "error") throw new Error(res.error);
-  return res.data;
+  return { pushed: res.data.pushed, warnings: res.data.warnings };
 }
 
 // ---------------------------------------------------------------------------

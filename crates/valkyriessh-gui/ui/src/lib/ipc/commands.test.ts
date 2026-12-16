@@ -273,3 +273,34 @@ describe('proposal command wrappers (issue 107)', () => {
     );
   });
 });
+
+describe('pushSync warning split (issue 122)', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it('a clean push resolves with pushed ids and empty warnings', async () => {
+    invoke.mockResolvedValue({ pushed: ['hosts'], warnings: [], historyRecorded: true });
+    const { pushSync } = await fresh();
+    await expect(pushSync('key')).resolves.toEqual({ pushed: ['hosts'], warnings: [] });
+  });
+
+  it('a diverged-but-durable push surfaces warnings without throwing', async () => {
+    invoke.mockResolvedValue({
+      pushed: ['hosts'],
+      warnings: ['restore point was not sealed'],
+      historyRecorded: false
+    });
+    const { pushSync } = await fresh();
+    await expect(pushSync('key')).resolves.toEqual({
+      pushed: ['hosts'],
+      warnings: ['restore point was not sealed']
+    });
+  });
+
+  it('a backend failure still throws', async () => {
+    invoke.mockRejectedValue(new Error('backend unreachable'));
+    const { pushSync } = await fresh();
+    await expect(pushSync('key')).rejects.toThrow('backend unreachable');
+  });
+});

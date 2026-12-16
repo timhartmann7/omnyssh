@@ -1038,8 +1038,10 @@ async syncApply(masterKey: string, confirmConflicts: boolean) : Promise<Result<S
  * The push rides the shared fetch-merge-push-mirror round trip (issue #102):
  * it publishes the encrypted manifest mirror conflict-safely, so other
  * devices preview against true remote state instead of stale local merges.
+ * Remote-side and restore-point divergence is reported per half (issue #122)
+ * via [`SyncPushReportDto::warnings`] rather than a masked all-or-nothing bit.
  */
-async syncPush(masterKey: string) : Promise<Result<string[], string>> {
+async syncPush(masterKey: string) : Promise<Result<SyncPushReportDto, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sync_push", { masterKey }) };
 } catch (e) {
@@ -1857,6 +1859,25 @@ conflictCount: number;
  * True when at least one change would modify local state.
  */
 hasLocalChanges: boolean }
+/**
+ * What one manual push achieved, split so the UI can show a clean success, a
+ * partial success with warnings, or an error — and whether a local restore
+ * point was sealed for what landed (issue #122). `Err` means nothing reached
+ * the backend; diverged-but-durable outcomes come back as warnings instead.
+ */
+export type SyncPushReportDto = { 
+/**
+ * Entry ids that reached the backend.
+ */
+pushed: string[]; 
+/**
+ * Partial-success and restore-point warnings; empty on a clean push.
+ */
+warnings: string[]; 
+/**
+ * Whether a sealed restore generation covers `pushed`.
+ */
+historyRecorded: boolean }
 export type SystemdListDto = { available: boolean; units: SystemdUnitDto[] }
 export type SystemdUnitDto = { name: string; loadState: string; activeState: string; subState: string; description: string }
 /**

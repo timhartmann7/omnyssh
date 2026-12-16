@@ -168,7 +168,7 @@ pub async fn background_sync_loop(handle: tauri::AppHandle) {
         last_round = Some(std::time::Instant::now());
 
         let (pushed, error) = match run_background_round(&handle).await {
-            Ok(pushed) => (pushed, None),
+            Ok(pair) => pair,
             Err(err) => (Vec::new(), Some(err)),
         };
         // The bridge forwards CoreEvent to the frontend as `background-sync-done`;
@@ -182,8 +182,12 @@ pub async fn background_sync_loop(handle: tauri::AppHandle) {
 
 /// One background round: seal and push this device's selected entries with the
 /// session key. Same bundle construction as `sync_push`, so a scheduled round pushes
-/// exactly what "Push this device" would have pushed.
-async fn run_background_round(handle: &tauri::AppHandle) -> Result<Vec<String>, String> {
+/// exactly what "Push this device" would have pushed. Returns the ids that reached
+/// the backend plus an optional warning (issue #122): a partial push or a missed
+/// restore point must reach the UI banner, not be swallowed as success.
+async fn run_background_round(
+    handle: &tauri::AppHandle,
+) -> Result<(Vec<String>, Option<String>), String> {
     let app = load_app_config(None).map_err(|e| e.to_string())?;
     let key = handle
         .state::<GuiState>()
@@ -201,7 +205,7 @@ async fn run_background_round(handle: &tauri::AppHandle) -> Result<Vec<String>, 
         .map_err(|e| format!("building the sync export bundle: {e}"))?;
 
     let (engine, backend) = sync_engine()?;
-    push_selected(
+    let outcome = push_selected(
         &engine,
         backend.as_ref(),
         &key,
@@ -209,7 +213,14 @@ async fn run_background_round(handle: &tauri::AppHandle) -> Result<Vec<String>, 
         &bundle,
     )
     .await
-    .map_err(|e| format!("background sync could not reach the backend: {e}"))
+    .map_err(|e| format!("background sync could not reach the backend: {e}"))?;
+    // Issue #122: divergence (partial push, unsealed restore point) rides the
+    // event's warning channel — the banner fires on it exactly like a failure.
+    let warnings = outcome.warnings();
+    Ok((
+        outcome.pushed,
+        (!warnings.is_empty()).then(|| warnings.join("; ")),
+    ))
 }
 
 /// Current cloud-sync configuration. Safe to call at any time; never touches the
@@ -348,6 +359,21 @@ pub async fn sync_apply(
     Ok(report)
 }
 
+/// What one manual push achieved, split so the UI can show a clean success, a
+/// partial success with warnings, or an error — and whether a local restore
+/// point was sealed for what landed (issue #122). `Err` means nothing reached
+/// the backend; diverged-but-durable outcomes come back as warnings instead.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPushReportDto {
+    /// Entry ids that reached the backend.
+    pub pushed: Vec<String>,
+    /// Partial-success and restore-point warnings; empty on a clean push.
+    pub warnings: Vec<String>,
+    /// Whether a sealed restore generation covers `pushed`.
+    pub history_recorded: bool,
+}
+
 /// Push this machine's allowlisted state (hosts, settings subset, vault host-name
 /// references) through the engine. Only ids in the core allowlist can ever be
 /// pushed; host secrets and vault secrets are filtered out upstream
@@ -356,12 +382,14 @@ pub async fn sync_apply(
 /// The push rides the shared fetch-merge-push-mirror round trip (issue #102):
 /// it publishes the encrypted manifest mirror conflict-safely, so other
 /// devices preview against true remote state instead of stale local merges.
+/// Remote-side and restore-point divergence is reported per half (issue #122)
+/// via [`SyncPushReportDto::warnings`] rather than a masked all-or-nothing bit.
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_push(
     master_key: String,
     state: State<'_, GuiState>,
-) -> Result<Vec<String>, String> {
+) -> Result<SyncPushReportDto, String> {
     state.set_sync_key(&master_key); // session memory only (issue #99)
     let hosts = state.host_records();
     let app = load_app_config(None).map_err(|e| e.to_string())?;
@@ -373,7 +401,7 @@ pub async fn sync_push(
     let bundle =
         build_export_bundle(&hosts, Some(&settings), Some(&refs)).map_err(|e| e.to_string())?;
     let (engine, backend) = sync_engine()?;
-    push_selected(
+    let outcome = push_selected(
         &engine,
         backend.as_ref(),
         &master_key,
@@ -381,7 +409,12 @@ pub async fn sync_push(
         &bundle,
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(SyncPushReportDto {
+        warnings: outcome.warnings(),
+        pushed: outcome.pushed,
+        history_recorded: outcome.history_recorded,
+    })
 }
 
 #[cfg(test)]
@@ -419,11 +452,16 @@ mod tests {
             b"[[hosts]]\nname = \"gui\"".to_vec(),
         );
         let selected = vec![ENTRY_HOSTS.to_string()];
-        let pushed = push_selected(&engine, &backend, "gui-session-key", &selected, &bundle)
+        let outcome = push_selected(&engine, &backend, "gui-session-key", &selected, &bundle)
             .await
             .map_err(|e| e.to_string())
             .expect("selective GUI push");
-        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert_eq!(outcome.pushed, vec![ENTRY_HOSTS.to_string()]);
+        assert!(
+            outcome.is_clean(),
+            "clean GUI push: {:?}",
+            outcome.warnings()
+        );
 
         // The mirror is published and openable with the session key — other
         // devices' `sync_preview` now plans against this remote state.

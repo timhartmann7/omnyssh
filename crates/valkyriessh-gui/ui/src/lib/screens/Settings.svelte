@@ -99,6 +99,9 @@
   let syncBusy = $state(false);
   let syncError = $state<string | null>(null);
   let syncNotice = $state<string | null>(null);
+  // Issue 122 (push/history divergence): durable-but-diverged outcomes (partial push, missed restore point) —
+  // shown like an error but not fatal; the push itself succeeded.
+  let syncWarning = $state<string | null>(null);
   let syncPreviewResult = $state<SyncPreviewDto | null>(null);
 
   function applySyncStatus(status: CloudSyncStatusDto): void {
@@ -135,6 +138,7 @@
     syncBusy = true;
     syncError = null;
     syncNotice = null;
+    syncWarning = null;
     try {
       applySyncStatus(
         await saveSyncConfig(
@@ -163,6 +167,7 @@
     syncBusy = true;
     syncError = null;
     syncNotice = null;
+    syncWarning = null;
     syncPreviewResult = null;
     try {
       syncPreviewResult = await previewSync(syncKey);
@@ -180,6 +185,7 @@
     syncBusy = true;
     syncError = null;
     syncNotice = null;
+    syncWarning = null;
     try {
       const report = await applySync(syncKey, syncPreviewResult.conflictCount > 0);
       syncNotice = `Import applied — ${report.applied.length} updated, ${report.skipped.length} skipped.`;
@@ -199,9 +205,11 @@
     syncBusy = true;
     syncError = null;
     syncNotice = null;
+    syncWarning = null;
     try {
-      const pushed = await pushSync(syncKey);
-      syncNotice = `Pushed: ${pushed.join(', ')}.`;
+      const result = await pushSync(syncKey);
+      syncNotice = `Pushed: ${result.pushed.join(', ')}.`;
+      if (result.warnings.length > 0) syncWarning = result.warnings.join(' ');
       void loadHistory(); // a successful push sealed a new restore generation (issue 106)
     } catch (e) {
       syncError = message(e);
@@ -1202,6 +1210,9 @@ async function saveGeneral() {
             {/if}
             {#if syncNotice !== null}
               <p class="text-xs text-muted">{syncNotice}</p>
+            {/if}
+            {#if syncWarning !== null}
+              <p class="text-xs text-status-warn">{syncWarning}</p>
             {/if}
           </div>
 

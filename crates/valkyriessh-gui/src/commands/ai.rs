@@ -6,8 +6,11 @@
 //! `ai_save_config` persists the `[ai]` section (core `save_ai_config`, previously
 //! uncalled), `ai_test_connection` runs one bounded provider probe, and
 //! `ai_diagnostics` exposes the deterministic built-in help that needs no model.
-//! This surface is keyless by design — there is no API-key parameter anywhere and
-//! none is ever echoed back; keyless local-only is the supported shape (issue 107).
+//! The settings surface accepts an OPTIONAL endpoint API key (#149) through dedicated
+//! `ai_set_api_key` / `ai_clear_api_key` / `ai_api_key_configured` commands: the value
+//! goes straight to the core key store (an owner-only file beside `config.toml`, never
+//! part of the synced config), is injected only as a Bearer header at request time, and
+//! is never logged or echoed back — status surfaces answer yes/no only.
 
 use valkyriessh_core::ai::proposals::{
     check_reply, current_display, section_for, set_field, validate_proposal, ProposalSection,
@@ -241,6 +244,61 @@ pub async fn ai_test_connection(
     let config = probe_config(&endpoint, &model, timeout_secs)?;
     let provider = provider_for(&config).map_err(AiCommandError::from)?;
     Ok(connection_test_outcome(provider.health().await))
+}
+
+// ---------------------------------------------------------------------------
+// Optional API key (#149) — stored outside config.toml, never echoed back.
+// ---------------------------------------------------------------------------
+
+/// Store the optional endpoint API key (#149). The value goes straight to the core key
+/// store (owner-only file beside `config.toml`); it is never written into the config,
+/// never logged, and no command returns it. Validation rejects empty values and any
+/// whitespace/control characters so a key can never smuggle extra header lines.
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_set_api_key(api_key: String) -> Result<(), CommandError> {
+    let key = valkyriessh_core::ai::valid_api_key(&api_key).ok_or_else(|| CommandError {
+        message: String::from("API key must be a non-empty value without whitespace."),
+    })?;
+    let owned = key.to_string();
+    tauri::async_runtime::spawn_blocking(move || valkyriessh_core::ai::store_api_key(&owned))
+        .await
+        .map_err(|e| CommandError {
+            message: format!("key store task failed: {e}"),
+        })?
+        .map_err(|_| CommandError {
+            // Deliberately value-free: the failure text never carries the key.
+            message: String::from("failed to store the API key."),
+        })?;
+    Ok(())
+}
+
+/// Clear the stored optional API key (#149). Idempotent — clearing an unset key
+/// succeeds. Nothing secret crosses this boundary in either direction.
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_clear_api_key() -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(valkyriessh_core::ai::clear_api_key)
+        .await
+        .map_err(|e| CommandError {
+            message: format!("key store task failed: {e}"),
+        })?
+        .map_err(|_| CommandError {
+            message: String::from("failed to clear the API key."),
+        })?;
+    Ok(())
+}
+
+/// Whether an API key is configured (#149). This is the ONLY status surface for the
+/// key — a plain yes/no; the value itself is never returned to the UI.
+#[tauri::command]
+#[specta::specta]
+pub async fn ai_api_key_configured() -> Result<bool, CommandError> {
+    tauri::async_runtime::spawn_blocking(valkyriessh_core::ai::api_key_configured)
+        .await
+        .map_err(|e| CommandError {
+            message: format!("key status task failed: {e}"),
+        })
 }
 
 /// The deterministic built-in help (issue 107): every check derives from the

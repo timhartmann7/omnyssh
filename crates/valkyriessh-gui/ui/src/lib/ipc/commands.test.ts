@@ -115,6 +115,33 @@ describe('AI provider-control command wrappers (issue 107)', () => {
     });
     expect(invoke).toHaveBeenCalledWith('ai_diagnostics');
   });
+
+  it('saveAiApiKey maps to ai_set_api_key with the apiKey argument', async () => {
+    invoke.mockResolvedValue(undefined);
+    const { saveAiApiKey } = await fresh();
+    await saveAiApiKey('sk-test-123');
+    expect(invoke).toHaveBeenCalledWith('ai_set_api_key', { apiKey: 'sk-test-123' });
+  });
+
+  it('saveAiApiKey throws the backend CommandError message on failure', async () => {
+    invoke.mockRejectedValue({ kind: 'invalidInput', message: 'API key must be a non-empty value without whitespace.' });
+    const { saveAiApiKey } = await fresh();
+    await expect(saveAiApiKey('  ')).rejects.toThrow('API key must be a non-empty value without whitespace.');
+  });
+
+  it('clearAiApiKey maps to ai_clear_api_key with no arguments', async () => {
+    invoke.mockResolvedValue(undefined);
+    const { clearAiApiKey } = await fresh();
+    await clearAiApiKey();
+    expect(invoke).toHaveBeenCalledWith('ai_clear_api_key');
+  });
+
+  it('getAiApiKeyConfigured maps to ai_api_key_configured and resolves yes/no only', async () => {
+    invoke.mockResolvedValue(true);
+    const { getAiApiKeyConfigured } = await fresh();
+    await expect(getAiApiKeyConfigured()).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith('ai_api_key_configured');
+  });
 });
 
 describe('diagnostics command wrappers', () => {

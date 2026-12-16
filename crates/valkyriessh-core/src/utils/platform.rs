@@ -125,6 +125,13 @@ pub fn vault_path() -> Option<PathBuf> {
     app_config_dir().map(|d| d.join("vault.bin"))
 }
 
+/// Returns the path to the optional AI assistant API-key store (#149). The key
+/// lives OUTSIDE `config.toml` in its own owner-only (0600) file so it is never
+/// persisted with — or synced alongside — the rest of the config.
+pub fn ai_api_key_path() -> Option<PathBuf> {
+    app_config_dir().map(|d| d.join("ai_api_key"))
+}
+
 /// Removes rolling log files in `log_dir` older than `max_age_days`.
 ///
 /// Best-effort and fault-tolerant: a missing directory, an unreadable entry,

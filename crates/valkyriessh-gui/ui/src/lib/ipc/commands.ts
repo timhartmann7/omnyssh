@@ -698,11 +698,12 @@ export type AiChatOutcome =
   | { status: "error"; error: AiCommandError };
 
 // ---------------------------------------------------------------------------
-// AI provider controls (issue 107). Keyless by design — no credential parameter
-// exists on any of these wrappers, so none can be passed or echoed. The panel
-// persists the [ai] section through `saveAiProviderSettings`, probes it with one
-// bounded `testAiConnection` call, and falls back to model-free help via
-// `getAiDiagnostics` when no model is configured.
+// AI provider controls (issue 107). The provider-settings wrappers carry no
+// credential parameter — the optional API key (#149) has its own dedicated
+// surface (`saveAiApiKey` / `clearAiApiKey` / `getAiApiKeyConfigured`) that never
+// echoes the value back. The panel persists the [ai] section through
+// `saveAiProviderSettings`, probes it with one bounded `testAiConnection` call, and
+// falls back to model-free help via `getAiDiagnostics` when no model is configured.
 // ---------------------------------------------------------------------------
 
 /** Persist the `[ai]` section from the settings panel; rejects with the backend's message. */
@@ -732,6 +733,29 @@ export async function testAiConnection(
 /** Deterministic built-in help — every check derives locally, no model needed. */
 export async function getAiDiagnostics(): Promise<AiDiagnosticsDto> {
   const res = await commands.aiDiagnostics();
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+// Optional API key (#149): stored by the backend in an owner-only file beside
+// config.toml and injected only as a Bearer header at request time. These wrappers
+// never receive or display the stored value — status is yes/no only.
+
+/** Store the optional endpoint API key; rejects with the backend's message. */
+export async function saveAiApiKey(apiKey: string): Promise<void> {
+  const res = await commands.aiSetApiKey(apiKey);
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Clear the stored optional API key; idempotent, rejects with the backend's message. */
+export async function clearAiApiKey(): Promise<void> {
+  const res = await commands.aiClearApiKey();
+  if (res.status === "error") throw new Error(res.error.message);
+}
+
+/** Whether an API key is configured — yes/no only, never the value itself. */
+export async function getAiApiKeyConfigured(): Promise<boolean> {
+  const res = await commands.aiApiKeyConfigured();
   if (res.status === "error") throw new Error(res.error.message);
   return res.data;
 }

@@ -1182,6 +1182,44 @@ async aiDiagnostics() : Promise<Result<AiDiagnosticsDto, CommandError>> {
 }
 },
 /**
+ * Store the optional endpoint API key (#149). The value goes straight to the core key
+ * store (owner-only file beside `config.toml`); it is never written into the config,
+ * never logged, and no command returns it. Validation rejects empty values and any
+ * whitespace/control characters so a key can never smuggle extra header lines.
+ */
+async aiSetApiKey(apiKey: string) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_set_api_key", { apiKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Clear the stored optional API key (#149). Idempotent — clearing an unset key
+ * succeeds. Nothing secret crosses this boundary in either direction.
+ */
+async aiClearApiKey() : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_clear_api_key") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether an API key is configured (#149). This is the ONLY status surface for the
+ * key — a plain yes/no; the value itself is never returned to the UI.
+ */
+async aiApiKeyConfigured() : Promise<Result<boolean, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_api_key_configured") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Review rows for the proposal blocks in one reply (issue 107). Deterministic and
  * local — no provider call, no disk write. Works while the assistant is disabled;
  * invalid rows come back with their typed rejection instead of disappearing.

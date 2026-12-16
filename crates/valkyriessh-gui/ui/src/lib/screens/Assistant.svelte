@@ -16,7 +16,12 @@
   import { onMount } from 'svelte';
   import type { AiConnectionTestDto, AiErrorKindDto } from '#lib/bindings';
   import { Button, Chip, Icon } from '#lib/theme';
-  import { testAiConnection } from '#lib/ipc/commands';
+  import {
+    clearAiApiKey,
+    getAiApiKeyConfigured,
+    saveAiApiKey,
+    testAiConnection,
+  } from '#lib/ipc/commands';
   import { assistant, isUsable } from '#lib/stores/assistant';
 
   let draft = $state('');
@@ -29,6 +34,13 @@
   let settingsModel = $state('');
   let settingsTimeoutSecs = $state(30);
   let settingsMaxTokens = $state(2048);
+  // Optional API key (issue 149): typed into a password field, stored by the backend in an
+  // owner-only file outside config.toml. Never pre-filled or echoed back — the UI only
+  // ever learns yes/no via `apiKeyConfigured`.
+  let settingsApiKey = $state('');
+  let apiKeyConfigured = $state(false);
+  let apiKeySaved = $state(false);
+  let apiKeyError: string | null = $state(null);
   let testing = $state(false);
   let testResult: AiConnectionTestDto | null = $state(null);
   let testError: string | null = $state(null);
@@ -40,6 +52,7 @@
     // Deterministic help is model-free — fetch it up front so the unconfigured
     // state renders checks instead of an error.
     void assistant.refreshDiagnostics();
+    void refreshApiKeyStatus();
   });
 
   // Keep the newest line visible as the conversation grows.
@@ -123,6 +136,42 @@
       saveError = e instanceof Error ? e.message : String(e);
     }
   }
+
+  /** Key status (issue 149): yes/no only — the stored value is never fetched or shown. */
+  async function refreshApiKeyStatus(): Promise<void> {
+    try {
+      apiKeyConfigured = await getAiApiKeyConfigured();
+    } catch {
+      apiKeyConfigured = false;
+    }
+  }
+
+  /** Store the typed API key (issue 149); the field is cleared afterwards and never re-filled. */
+  async function saveApiKey(): Promise<void> {
+    apiKeyError = null;
+    apiKeySaved = false;
+    try {
+      await saveAiApiKey(settingsApiKey);
+      settingsApiKey = '';
+      apiKeyConfigured = true;
+      apiKeySaved = true;
+    } catch (e) {
+      apiKeyError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** Clear the stored API key (issue 149). */
+  async function clearApiKey(): Promise<void> {
+    apiKeyError = null;
+    apiKeySaved = false;
+    try {
+      await clearAiApiKey();
+      settingsApiKey = '';
+      apiKeyConfigured = false;
+    } catch (e) {
+      apiKeyError = e instanceof Error ? e.message : String(e);
+    }
+  }
 </script>
 
 <section class="flex h-full flex-col px-6 pb-6 pt-3">
@@ -203,8 +252,9 @@
       </div>
     {/if}
 
-    <!-- Provider settings panel (issue 107): visible while the assistant is disabled
-         or unconfigured. Keyless by design — there is no credential field here. -->
+    <!-- Provider settings panel (issue 107, API key issue 149): visible while the assistant
+         is disabled or unconfigured. The optional key goes to its own secure store —
+         this panel never receives, pre-fills, or displays a stored value. -->
     <div class="mb-3 rounded-lg border border-default bg-surface p-4">
       <p class="text-sm font-medium">Provider settings</p>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
@@ -254,14 +304,34 @@
             <span class="text-xs">{TOKENS_HINT}</span>
           </label>
         </div>
+        <label class="flex flex-col gap-1 text-sm text-muted sm:col-span-2">
+          API key (optional)
+          <input
+            type="password"
+            bind:value={settingsApiKey}
+            placeholder={apiKeyConfigured ? 'Key configured — enter to replace' : 'Leave empty for keyless endpoints'}
+            autocomplete="off"
+            spellcheck="false"
+            class="rounded-md border border-default bg-surface px-2.5 py-1.5 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          />
+          <span class="text-xs">Stored outside config.toml with owner-only permissions; sent only as a Bearer header, never logged or shown again.</span>
+        </label>
       </div>
       <div class="mt-3 flex items-center gap-2">
         <Button variant="primary" onclick={() => void saveSettings()}>Save</Button>
         <Button variant="secondary" disabled={testing} onclick={() => void runConnectionTest()}>
           {testing ? 'Testing…' : 'Test connection'}
         </Button>
+        <Chip variant="outline">key configured: {apiKeyConfigured ? 'yes' : 'no'}</Chip>
+        <Button variant="secondary" disabled={settingsApiKey.trim() === ''} onclick={() => void saveApiKey()}>
+          Save key
+        </Button>
+        <Button variant="secondary" disabled={!apiKeyConfigured} onclick={() => void clearApiKey()}>Clear key</Button>
         {#if saved}
           <span class="text-sm text-muted" role="status">Settings saved.</span>
+        {/if}
+        {#if apiKeySaved}
+          <span class="text-sm text-muted" role="status">API key saved.</span>
         {/if}
       </div>
       {#if testResult !== null}
@@ -278,12 +348,17 @@
       {#if saveError !== null}
         <p role="alert" class="mt-2 text-sm text-status-crit">{saveError}</p>
       {/if}
+      {#if apiKeyError !== null}
+        <p role="alert" class="mt-2 text-sm text-status-crit">{apiKeyError}</p>
+      {/if}
       <!-- Data-retention disclosure: local-only is the default; a remote endpoint is
            an explicit opt-in that sends prompts off this machine. -->
       <p class="mt-3 border-t border-default pt-2 text-xs text-muted">
         Data retention: everything stays on this machine by default — chat only leaves it when you
-        point the endpoint at a remote provider, which is an explicit opt-in flagged above. No API
-        key is requested or stored; only keyless endpoints are supported in this release.
+        point the endpoint at a remote provider, which is an explicit opt-in flagged above. An
+        optional API key (issue 149) may be set above: it is stored outside config.toml with
+        owner-only permissions, sent only as a Bearer header to your endpoint, and never logged
+        or displayed again — keyless endpoints remain the default.
       </p>
     </div>
   {/if}

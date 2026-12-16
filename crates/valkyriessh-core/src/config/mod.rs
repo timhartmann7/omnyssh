@@ -224,7 +224,10 @@ pub fn migrate_hosts_to_vault(
 /// opened with `create_new`, so concurrent writers to the same path can no
 /// longer share and truncate one temp; a name collision retries once with a
 /// fresh name instead. The write → fsync → atomic rename contract is unchanged.
-pub(crate) fn write_private_file(path: &std::path::Path, content: &[u8]) -> anyhow::Result<()> {
+///
+/// Also used by the AI API-key store (#149): the optional endpoint key lives in its
+/// own owner-only file outside `config.toml`, so it never rides along with the config.
+pub fn write_private_file(path: &std::path::Path, content: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
 
     if let Some(parent) = path.parent() {

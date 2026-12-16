@@ -12,7 +12,7 @@
 //! timeout/token ceilings. Cancellation is timeout-only: there are no streaming
 //! sessions, background pollers, or model downloads anywhere in this module.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Proposed-change layer for the assistant (issue 107, remainder): allowlisted
 /// setting paths, a parser for fenced JSON proposal blocks in model output, and
@@ -138,6 +138,9 @@ pub struct OpenAiCompatibleProvider {
     model: String,
     timeout_secs: u64,
     max_output_tokens: u32,
+    /// Optional bearer key (#149), loaded from the secure store at construction.
+    /// Never logged, never echoed to the UI, never part of the URL.
+    api_key: Option<String>,
 }
 
 impl OpenAiCompatibleProvider {
@@ -166,11 +169,28 @@ impl OpenAiCompatibleProvider {
             model: config.model.clone(),
             timeout_secs: config.timeout_secs,
             max_output_tokens: config.max_output_tokens,
+            // #149: pick the optional key up at request-build time so every call
+            // site (chat, health probe, proposals) authenticates when one is set.
+            api_key: load_api_key(),
         })
     }
 
     fn url(&self, path: &str) -> String {
         format!("{}/{}", self.endpoint_url, path)
+    }
+
+    /// Optional `Authorization: Bearer <key>` headers (#149) — present only when an
+    /// API key is configured in the secure store. The key never travels in the URL
+    /// (endpoint validation still rejects userinfo), and this is its only use: the
+    /// value is never logged or returned anywhere.
+    fn auth_headers(&self) -> Option<reqwest::header::HeaderMap> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(key) = self.api_key.as_ref() {
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")) {
+                headers.insert(reqwest::header::AUTHORIZATION, value);
+            }
+        }
+        (!headers.is_empty()).then_some(headers)
     }
 }
 
@@ -195,6 +215,7 @@ impl AiProvider for OpenAiCompatibleProvider {
             .client
             .post(self.url("chat/completions"))
             .json(&body)
+            .headers(self.auth_headers().unwrap_or_default())
             .send()
             .await
             .map_err(|e| AiError::Transport(e.to_string()))?;
@@ -223,6 +244,7 @@ impl AiProvider for OpenAiCompatibleProvider {
         let response = self
             .client
             .get(self.url("models"))
+            .headers(self.auth_headers().unwrap_or_default())
             .send()
             .await
             .map_err(|e| AiError::Transport(e.to_string()))?;
@@ -315,6 +337,80 @@ fn endpoint_for_display(url: &str) -> String {
     let _ = parsed.set_username("");
     let _ = parsed.set_password(None);
     parsed.to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Optional API key store (#149)
+// ---------------------------------------------------------------------------
+
+/// Location of the optional assistant API-key store (#149): its own file beside
+/// `config.toml` in the app config directory. The vault (`vault.bin`) is deliberately
+/// NOT reused here — it is master-password gated and host-scoped, and its name refs
+/// ride cloud sync; an optional endpoint key should need no unlock and must not
+/// appear on any synced surface. `None` when the config directory cannot be located.
+pub fn ai_api_key_path() -> Option<PathBuf> {
+    crate::utils::platform::ai_api_key_path()
+}
+
+/// Validation gate for user-entered keys (#149): non-empty after trimming and free of
+/// whitespace/control characters, so a key can never smuggle extra header lines or
+/// blank out the credential. Returns the trimmed value, or `None` when unusable.
+pub fn valid_api_key(key: &str) -> Option<&str> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Reads the key file at `path` (#149). A missing, empty, or unreadable store simply
+/// means "no key configured" — never an error. The value is only ever handed to the
+/// request builder; it is never logged and never returned to the UI (status surfaces
+/// answer yes/no via [`api_key_configured`]).
+pub fn read_api_key_at(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|contents| contents.trim().to_string())
+        .filter(|key| !key.is_empty())
+}
+
+/// Writes `key` to `path` (#149) through the shared private-file writer: owner-only
+/// permissions from creation and an atomic rename, so no window exists where the key
+/// is world-readable. Never pass log-derived or user-visible text here — only the
+/// trimmed value that passed [`valid_api_key`].
+pub fn write_api_key_at(path: &Path, key: &str) -> anyhow::Result<()> {
+    crate::config::write_private_file(path, key.as_bytes())
+}
+
+/// Stores the optional API key (#149) at the default location. Errors mention only
+/// the I/O failure — never the key value itself.
+pub fn store_api_key(key: &str) -> anyhow::Result<()> {
+    let path = ai_api_key_path()
+        .ok_or_else(|| anyhow::anyhow!("cannot locate the app config directory"))?;
+    write_api_key_at(&path, key)
+}
+
+/// Removes the stored API key (#149). Idempotent: no store on disk counts as success.
+pub fn clear_api_key() -> anyhow::Result<()> {
+    match ai_api_key_path() {
+        Some(path) => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        },
+        None => Ok(()),
+    }
+}
+
+/// Loads the stored optional key (#149) from the default location; `None` when unset.
+pub fn load_api_key() -> Option<String> {
+    ai_api_key_path().and_then(|path| read_api_key_at(&path))
+}
+
+/// Whether an API key is configured (#149). The UI status surface may report only this
+/// yes/no — the value itself is never serialized, logged, or sent to the frontend.
+pub fn api_key_configured() -> bool {
+    load_api_key().is_some()
 }
 
 /// The privacy warning the UI layer shows for a non-loopback endpoint: prompts (and
@@ -932,5 +1028,68 @@ api-key=key-value"#,
         let report = collect_diagnostics(Some(&missing));
         assert!(report.config_ok, "missing config falls back to defaults");
         assert!(report.config_error.is_none());
+    }
+
+    // -- optional API key store (#149) --------------------------------------
+
+    #[test]
+    fn api_key_store_round_trips_outside_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ai_api_key");
+        assert_eq!(read_api_key_at(&path), None, "missing store means no key");
+
+        write_api_key_at(&path, "sk-test-123").expect("write key store");
+        assert_eq!(read_api_key_at(&path).as_deref(), Some("sk-test-123"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "key store must be owner-only");
+        }
+        // Overwrite replaces the old value; removal makes the key unset again.
+        write_api_key_at(&path, "sk-rotated-456").expect("rewrite");
+        assert_eq!(read_api_key_at(&path).as_deref(), Some("sk-rotated-456"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read_api_key_at(&path), None);
+    }
+
+    #[test]
+    fn valid_api_key_trims_and_rejects_unusable_values() {
+        assert_eq!(valid_api_key("  sk-abc  "), Some("sk-abc"));
+        assert_eq!(valid_api_key(""), None);
+        assert_eq!(valid_api_key("   \t "), None);
+        // Whitespace or control characters could smuggle extra header lines.
+        assert_eq!(valid_api_key("sk bad key"), None);
+        assert_eq!(valid_api_key("sk\ninjected: header"), None);
+        assert_eq!(valid_api_key("sk\u{7f}"), None);
+    }
+
+    #[test]
+    fn provider_injects_bearer_header_only_when_key_configured() {
+        let config = AiConfig {
+            enabled: true,
+            endpoint_url: "http://127.0.0.1:8080/v1".to_string(),
+            model: "llama3".to_string(),
+            ..AiConfig::default()
+        };
+        let mut provider = OpenAiCompatibleProvider::new(&config).expect("loopback provider");
+
+        // No key configured: no Authorization header is attached at all.
+        provider.api_key = None;
+        assert!(provider.auth_headers().is_none());
+
+        // Key configured: exactly `Bearer <key>`, attached at request time. The
+        // field is private but this test lives inside the module, so no network is
+        // touched — headers are built, not sent.
+        provider.api_key = Some("sk-test-123".to_string());
+        let headers = provider.auth_headers().expect("key set means headers");
+        assert_eq!(
+            headers
+                .get(reqwest::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer sk-test-123")
+        );
+        // The key never appears in the URL: endpoint validation is unchanged.
+        assert!(validate_endpoint_url(&provider.url("models")).is_ok());
     }
 }

@@ -97,6 +97,28 @@ jobs:
       - name: Exercise the guard on fixtures
         run: bash scripts/hygiene-guard.test.sh
 
+      - name: Validate installer syntax and checksum-entry handling
+        shell: bash
+        run: |
+          sh -n install.sh
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          asset="valkyriessh-x86_64-unknown-linux-gnu.tar.gz"
+          printf 'release-bytes' > "$tmp/$asset"
+          digest="$(cd "$tmp" && sha256sum "$asset" | awk '{print $1}')"
+          printf '%s  %s\n' "$digest" "$asset" > "$tmp/SHA256SUMS"
+          entry="$(awk -v name="$asset" '$2 == name { print; found=1 } END { if (!found) exit 1 }' "$tmp/SHA256SUMS")"
+          (cd "$tmp" && printf '%s\n' "$entry" | sha256sum -c -)
+          printf 'tampered' > "$tmp/$asset"
+          if (cd "$tmp" && printf '%s\n' "$entry" | sha256sum -c -); then
+            echo "tampered asset unexpectedly passed checksum verification"
+            exit 1
+          fi
+          if awk -v name="missing-asset" '$2 == name { print; found=1 } END { if (!found) exit 1 }' "$tmp/SHA256SUMS"; then
+            echo "missing checksum entry unexpectedly succeeded"
+            exit 1
+          fi
+
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

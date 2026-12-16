@@ -179,7 +179,7 @@ async fn fetch_latest_tag() -> Result<String> {
 // ---------------------------------------------------------------------------
 
 /// Downloads the release archive for [`BUILD_TARGET`], verifies its SHA-256
-/// against the release `SHA256SUMS`, and replaces the running executable.
+/// against the platform-specific release checksum manifest, and replaces the running executable.
 ///
 /// Only valid when [`UpdateInfo::can_self_update`] is `true`.
 pub async fn perform_update(info: &UpdateInfo) -> Result<()> {
@@ -190,9 +190,10 @@ pub async fn perform_update(info: &UpdateInfo) -> Result<()> {
     let archive = download_bytes(&client, &format!("{base}/{archive_name}"))
         .await
         .context("failed to download release archive")?;
-    let sums = download_text(&client, &format!("{base}/SHA256SUMS"))
+    let checksum_manifest = checksum_manifest_for_target(BUILD_TARGET);
+    let sums = download_text(&client, &format!("{base}/{checksum_manifest}"))
         .await
-        .context("failed to download SHA256SUMS")?;
+        .with_context(|| format!("failed to download {checksum_manifest}"))?;
 
     verify_checksum(&archive, &sums, &archive_name)?;
 
@@ -230,6 +231,15 @@ async fn download_text(client: &reqwest::Client, url: &str) -> Result<String> {
         .text()
         .await?;
     Ok(text)
+}
+
+/// Checksum manifest published by the workflow for this target.
+fn checksum_manifest_for_target(target: &str) -> &'static str {
+    if target.ends_with("-apple-darwin") {
+        "SHA256SUMS-macos"
+    } else {
+        "SHA256SUMS"
+    }
 }
 
 /// Verifies `archive` bytes against the `SHA256SUMS` entry for `archive_name`.
@@ -422,6 +432,26 @@ mod tests {
     fn extract_fails_when_binary_absent() {
         let archive = make_targz(&[("readme.txt", b"hello")]);
         assert!(extract_binary(&archive).is_err());
+    }
+
+    #[test]
+    fn checksum_manifest_matches_release_platform() {
+        assert_eq!(
+            checksum_manifest_for_target("aarch64-apple-darwin"),
+            "SHA256SUMS-macos"
+        );
+        assert_eq!(
+            checksum_manifest_for_target("x86_64-apple-darwin"),
+            "SHA256SUMS-macos"
+        );
+        assert_eq!(
+            checksum_manifest_for_target("x86_64-unknown-linux-gnu"),
+            "SHA256SUMS"
+        );
+        assert_eq!(
+            checksum_manifest_for_target("x86_64-pc-windows-msvc"),
+            "SHA256SUMS"
+        );
     }
 
     #[test]

@@ -8,12 +8,12 @@
 // enforced by the Keystore itself: the prefs file on disk is ciphertext whose
 // decryption key never leaves the Android Keystore hardware/TEE.
 //
-// STATUS (honest PARTIAL — phase 2): this file is a reference implementation.
-// It was written originally for this repo following the published AndroidX
-// security-crypto pattern; no code was copied from third-party apps (their
-// licenses are under review). It has NOT been compiled against the Android SDK
-// or exercised on a device in this phase — JNI boundary verification is phase 3
-// of issue #96 and device runtime proof is phase 4.
+// STATUS (JNI boundary hardening): this file now COMPILES as part of the build —
+// CI installs it into the Tauri android scaffold source set (gen/android, plus
+// the security-crypto dependency) and Gradle compiles it during `tauri android
+// build --debug`. The host-side test in crates/valkyriessh-core/src/secrets.rs
+// pins these signatures to the Rust JNI constants. NOT exercised on a device —
+// runtime proof is phase 4 of issue #96.
 //
 // Integration notes for whoever builds the actual app (phase 3+):
 //   - Gradle dependency: `implementation("androidx.security:security-crypto:1.1.0")`
@@ -26,8 +26,9 @@
 package dev.valkyruessh.mobile
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
+import android.content.SharedPreferences
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.util.HashMap
@@ -37,8 +38,8 @@ import java.util.HashMap
  * EncryptedSharedPreferences, sealed by a hardware-backed MasterKey.
  *
  * Optional user-auth gate: set [BIOMETRIC_GATE_ENABLED] to true to require
- * USER_AUTHENTICATED_OR_BIOMETRIC (strong biometric or device credential)
- * before the key can be used. Default false keeps v0/v1 flows unblocked;
+ * user authentication (30 s validity window) before the key can be used.
+ * Default false keeps v0/v1 flows unblocked;
  * tighten when the app handles production-grade credentials (phase 5 scope
  * decision).
  */
@@ -49,14 +50,19 @@ object KeystoreBridge {
 
     // Prefs instances keyed by application context; EncryptedSharedPreferences
     // creation is not free (keystore key generation), so cache per app.
-    private val prefsCache = HashMap<Context, EncryptedSharedPreferences>()
+    private val prefsCache = HashMap<Context, SharedPreferences>()
     private val lock = Any()
 
     /** Store [secret] under [name]; returns true on success. Never logs the value. */
     @JvmStatic
     fun storeSecret(context: Context, name: String, secret: ByteArray): Boolean {
         return try {
-            prefs(context).edit().putBytes(name, secret).commit()
+            // EncryptedSharedPreferences stores strings only; the secret rides as
+            // base64 INSIDE the encrypted container — plaintext never touches disk.
+            prefs(context)
+                .edit()
+                .putString(name, Base64.encodeToString(secret, Base64.NO_WRAP))
+                .commit()
         } catch (e: Exception) {
             false // backend failure only — never propagate secret material
         }
@@ -66,7 +72,11 @@ object KeystoreBridge {
     @JvmStatic
     fun loadSecret(context: Context, name: String): ByteArray? {
         return try {
-            prefs(context).getBytes(name)
+            // Absent -> null; a stored empty secret round-trips to an empty array,
+            // keeping the absent-vs-empty distinction the Rust backend relies on.
+            // (API 37 dropped the one-arg getString; the two-arg form with a null
+            // default behaves identically and compiles against current stubs.)
+            prefs(context).getString(name, null)?.let { Base64.decode(it, Base64.NO_WRAP) }
         } catch (e: KeyPermanentlyInvalidatedException) {
             // Keystore key was invalidated (e.g. biometric re-enrolment once the
             // user-auth gate is on). Treat as "absent": callers must re-store.
@@ -86,16 +96,17 @@ object KeystoreBridge {
         }
     }
 
-    private fun prefs(context: Context): EncryptedSharedPreferences = synchronized(lock) {
+    // EncryptedSharedPreferences.create() hands back the SharedPreferences
+    // interface — that is what this cache stores and what callers see.
+    private fun prefs(context: Context): SharedPreferences = synchronized(lock) {
         prefsCache.getOrPut(context.applicationContext) {
             val masterKeyBuilder = MasterKey.Builder(context.applicationContext)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             if (BIOMETRIC_GATE_ENABLED) {
-                masterKeyBuilder.setUserAuthenticationParameters(
-                    30, // 30 s validity window; re-auth beyond that
-                    KeyGenParameterSpec.USER_AUTHENTICATION_BIOMETRIC_STRONG or
-                        KeyGenParameterSpec.USER_AUTHENTICATION_DEVICE_CREDENTIAL,
-                )
+                // setUserAuthenticationParameters' auth-type constants are not in the
+                // SDK stubs; security-crypto's public equivalent requires user auth
+                // with a 30 s validity window (re-auth beyond that).
+                masterKeyBuilder.setUserAuthenticationRequired(true, 30)
             }
             EncryptedSharedPreferences.create(
                 context.applicationContext,

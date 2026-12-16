@@ -36,7 +36,8 @@
 //! |---|---|
 //! | Trait + `InMemorySecretStore` compile and unit-tested on the host | **done** (tests below) |
 //! | Android backend compiles for `aarch64-linux-android` (`cargo check`) | see PR body; local cross-check recorded there, plus CI once phase 1 (#142) is merged |
-//! | Kotlin `KeystoreBridge.kt` behaviour against a real device Keystore | **NOT proven** — the Kotlin file is a reference implementation only; it is not compiled or run in this phase. Device runtime proof is phase 4. |
+//! | Kotlin `KeystoreBridge.kt` compiles into the shipped debug APK | **done (JNI boundary hardening)** — android.yml installs the bridge into the scaffold and Gradle compiles it; a host-side test pins its signatures to [`SIG_STORE`]/[`SIG_LOAD`]/[`SIG_DELETE`] |
+//! | Kotlin `KeystoreBridge.kt` behaviour against a real device Keystore | **NOT proven** — runtime proof on a physical device is phase 4 (issue #96) |
 //! | Any production code path using `SecretStore` | **none yet, deliberately** — wiring lands with the sync/mobile work; PR #141 owns the sync files and must not be disturbed here. |
 
 use std::collections::BTreeMap;
@@ -139,6 +140,20 @@ impl SecretStore for InMemorySecretStore {
 ///
 /// NOT runtime-proven: this backend compiles for the Android target but has not
 /// been exercised against a real device Keystore — that is phase 4 of issue #96.
+/// JNI contract constants for the Android Keystore bridge — compiled on every
+/// platform so host-side tests can keep them in sync with
+/// `mobile/android/keystore/KeystoreBridge.kt` (see the sync test below). The
+/// Android backend that uses them exists only under `cfg(target_os = "android")`.
+///
+/// `KEYSTORE_BRIDGE_JNI_CLASS` is the JVM internal name (slashes, not dots) of
+/// Kotlin `package dev.valkyruessh.mobile` + `object KeystoreBridge`. The three
+/// descriptors match the `@JvmStatic` methods' JVM signatures exactly; a change
+/// on either side without the other fails `keystore_bridge_kotlin_matches_jni_contract`.
+pub const KEYSTORE_BRIDGE_JNI_CLASS: &str = "dev/valkyruessh/mobile/KeystoreBridge";
+pub const SIG_STORE: &str = "(Landroid/content/Context;Ljava/lang/String;[B)Z";
+pub const SIG_LOAD: &str = "(Landroid/content/Context;Ljava/lang/String;)[B";
+pub const SIG_DELETE: &str = "(Landroid/content/Context;Ljava/lang/String;)Z";
+
 #[cfg(target_os = "android")]
 pub mod android {
     use jni::errors::Error as JniError;
@@ -146,12 +161,7 @@ pub mod android {
     use jni::{JNIEnv, JavaVM};
 
     /// JNI name of the reference Kotlin helper (see mobile/android/keystore/KeystoreBridge.kt).
-    pub const KEYSTORE_BRIDGE_CLASS: &str = "dev/valkyruessh/mobile/KeystoreBridge";
-
-    // JVM method descriptors for KeystoreBridge's static methods.
-    const SIG_STORE: &str = "(Landroid/content/Context;Ljava/lang/String;[B)Z";
-    const SIG_LOAD: &str = "(Landroid/content/Context;Ljava/lang/String;)[B";
-    const SIG_DELETE: &str = "(Landroid/content/Context;Ljava/lang/String;)Z";
+    pub const KEYSTORE_BRIDGE_CLASS: &str = super::KEYSTORE_BRIDGE_JNI_CLASS;
 
     /// `AndroidKeystoreStore` — SecretStore backed by AndroidX
     /// EncryptedSharedPreferences with a hardware-backed MasterKey.
@@ -203,7 +213,7 @@ pub mod android {
                 let args: Vec<JValue<'_, '_>> =
                     vec![(&ctx).into(), (&jname).into(), (&jsecret).into()];
                 let ok: bool = env
-                    .call_static_method(&class, "storeSecret", SIG_STORE, &args)?
+                    .call_static_method(&class, "storeSecret", super::SIG_STORE, &args)?
                     .z()?;
                 if ok {
                     Ok(())
@@ -220,7 +230,7 @@ pub mod android {
                 let jname: JObject<'_> = env.new_string(name)?.into();
                 let ctx = self.context.as_obj();
                 let args: Vec<JValue<'_, '_>> = vec![(&ctx).into(), (&jname).into()];
-                let ret = env.call_static_method(&class, "loadSecret", SIG_LOAD, &args)?;
+                let ret = env.call_static_method(&class, "loadSecret", super::SIG_LOAD, &args)?;
                 // Kotlin `ByteArray?` -> byte[] or null. Distinguish absent from empty.
                 let obj: JObject<'_> = ret.l()?;
                 if obj.as_raw().is_null() {
@@ -247,7 +257,7 @@ pub mod android {
                 let jname: JObject<'_> = env.new_string(name)?.into();
                 let ctx = self.context.as_obj();
                 let args: Vec<JValue<'_, '_>> = vec![(&ctx).into(), (&jname).into()];
-                env.call_static_method(&class, "deleteSecret", SIG_DELETE, &args)?;
+                env.call_static_method(&class, "deleteSecret", super::SIG_DELETE, &args)?;
                 Ok(())
             })
         }
@@ -418,6 +428,99 @@ mod tests {
         assert_eq!(
             android::KEYSTORE_BRIDGE_CLASS,
             "dev/valkyruessh/mobile/KeystoreBridge"
+        );
+    }
+
+    /// The Kotlin helper the Android backend calls over JNI (phase 2 reference).
+    /// Embedded so host CI can verify it stays in sync with the Rust side.
+    const KEYSTORE_BRIDGE_KT: &str =
+        include_str!("../../../mobile/android/keystore/KeystoreBridge.kt");
+
+    /// Map a Kotlin type from the bridge's signatures to its JNI descriptor.
+    /// Only the small closed set the bridge uses is legal; anything else fails
+    /// loudly so a new parameter type cannot silently desync the contract.
+    fn kotlin_type_to_jni(ty: &str) -> &'static str {
+        match ty.trim().trim_end_matches('?') {
+            "Context" => "Landroid/content/Context;",
+            "String" => "Ljava/lang/String;",
+            "ByteArray" => "[B",
+            "Boolean" => "Z",
+            other => panic!("unmapped Kotlin type in KeystoreBridge signature: {other}"),
+        }
+    }
+
+    /// Phase-3 JNI boundary sync gate: the Rust constants are meaningless unless
+    /// they match the Kotlin helper that ships beside them. This derives the JVM
+    /// class name and method descriptors from `KeystoreBridge.kt` *independently*
+    /// of the constants, then compares — so changing either side without the
+    /// other fails host CI (and PR checks), before any device is involved.
+    #[test]
+    fn keystore_bridge_kotlin_matches_jni_contract() {
+        // 1) Class identity: `package X` + top-level `object Y` must produce
+        //    exactly KEYSTORE_BRIDGE_JNI_CLASS (slashes, not dots).
+        let mut package = None;
+        let mut object_name = None;
+        for line in KEYSTORE_BRIDGE_KT.lines() {
+            if let Some(p) = line.strip_prefix("package ") {
+                package = Some(p.trim().to_string());
+            } else if let Some(o) = line.strip_prefix("object ") {
+                object_name = Some(o.trim().trim_end_matches('{').trim().to_string());
+            }
+        }
+        let pkg = package.expect("KeystoreBridge.kt declares a package");
+        let obj = object_name.expect("KeystoreBridge.kt declares an object");
+        let derived_class = format!("{}/{}", pkg.replace('.', "/"), obj);
+        assert_eq!(derived_class, KEYSTORE_BRIDGE_JNI_CLASS);
+
+        // 2) Method descriptors: parse each `fun NAME(a: T, ...): R` that is
+        //    @JvmStatic-annotated and rebuild its JVM descriptor.
+        let lines: Vec<&str> = KEYSTORE_BRIDGE_KT.lines().collect();
+        let mut funs = std::collections::BTreeMap::new();
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix("fun ") else {
+                continue;
+            };
+            // The bridge's public API must be static: Rust calls call_static_method.
+            assert!(
+                i > 0 && lines[i - 1].trim_start().starts_with("@JvmStatic"),
+                "{} must carry @JvmStatic — the Rust side calls it statically",
+                rest.split('(').next().unwrap_or("?")
+            );
+            let open = rest.find('(').expect("parameter list");
+            let name = &rest[..open];
+            let after = &rest[open..];
+            let close = after.find(')').expect("closing paren");
+            let params = &after[1..close];
+            let ret = after[close + 1..]
+                .trim_start()
+                .strip_prefix(':')
+                .expect("return type")
+                .split_whitespace()
+                .next()
+                .expect("return type token");
+            let mut desc = String::from("(");
+            for p in params.split(',').filter(|p| !p.trim().is_empty()) {
+                let ty = p.split(':').nth(1).expect("param has a type").trim();
+                desc.push_str(kotlin_type_to_jni(ty));
+            }
+            desc.push(')');
+            desc.push_str(kotlin_type_to_jni(ret));
+            funs.insert(name.to_string(), desc);
+        }
+
+        assert_eq!(funs.get("storeSecret").map(String::as_str), Some(SIG_STORE));
+        assert_eq!(funs.get("loadSecret").map(String::as_str), Some(SIG_LOAD));
+        assert_eq!(
+            funs.get("deleteSecret").map(String::as_str),
+            Some(SIG_DELETE)
+        );
+        // Exactly these three static functions — no undeclared surface crossing
+        // the JNI boundary.
+        assert_eq!(
+            funs.len(),
+            3,
+            "KeystoreBridge exposes only store/load/delete"
         );
     }
 }

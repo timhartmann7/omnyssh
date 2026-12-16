@@ -83,6 +83,27 @@ jobs:
           echo "$JH/bin" >> "$GITHUB_PATH"
           "$JH/bin/java" -version
 
+      # Debug-signing fix: the APK job failed on EVERY main push since phase 3
+      # with "Unable to create debug keystore in /home/runner/.config/.android
+      # because it is not writable" — AGP's default user-home is not reliably
+      # writable on this runner image. Pre-seed a valid debug keypair under
+      # RUNNER_TEMP and point ANDROID_USER_HOME at it; also make the default
+      # targets writable so Gradle never has to create one regardless of which
+      # scheme this AGP version uses. Credentials are the standard debug ones
+      # (storepass/keypass "android", alias androiddebugkey), so an existing
+      # keystore is accepted as-is by validateSigning*.
+      - name: Provide writable debug keystore (Android user home)
+        run: |
+          mkdir -p "$HOME/.config/.android" "$HOME/.android"
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/.config/.android" "$HOME/.android" || true
+          AUH="$RUNNER_TEMP/android-user-home"
+          mkdir -p "$AUH"
+          keytool -genkeypair -keyalg RSA -keysize 2048 -storetype JKS \
+            -keystore "$AUH/debug.keystore" -storepass android \
+            -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" -validity 10000
+          echo "ANDROID_USER_HOME=$AUH" >> "$GITHUB_ENV"
+
       - name: Install Android NDK (pinned, reproducible)
         run: |
           yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.1.10909125"
@@ -121,6 +142,21 @@ jobs:
       - name: Initialize Android project (scaffold gen/android)
         working-directory: crates/valkyriessh-gui
         run: cargo tauri android init
+
+      # JNI-boundary gate: KeystoreBridge.kt becomes part of the app source set,
+      # so Gradle compiles it during `tauri android build`. Two edits against the
+      # generated (gitignored) scaffold: drop the JNI helper into the app source
+      # set, and add the androidx security-crypto dependency it imports. If the
+      # Kotlin helper stops compiling — or is dropped from the tree — this job
+      # fails here instead of on a device months later.
+      - name: Install KeystoreBridge.kt into scaffold (Gradle compiles it)
+        run: |
+          mkdir -p crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile
+          cp mobile/android/keystore/KeystoreBridge.kt \
+             crates/valkyriessh-gui/gen/android/app/src/main/java/dev/valkyruessh/mobile/KeystoreBridge.kt
+          BUILD=crates/valkyriessh-gui/gen/android/app/build.gradle.kts
+          grep -qF 'androidx.security:security-crypto' "$BUILD" || \
+            sed -i '/^dependencies {/a\    implementation("androidx.security:security-crypto:1.1.0")' "$BUILD"
 
       # Unsigned release APKs are not installable; Tauri 2.13's gradle plugin also
       # refuses standalone `gradlew assembleDebug` (it needs the CLI options server).

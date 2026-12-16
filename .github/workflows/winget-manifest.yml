@@ -1,0 +1,26 @@
+name: Winget manifest
+
+# Issue #64 — keep packaging/winget/mwbreur.ValkyrieSSH.yaml pointed at the
+# latest GitHub Release. Check-only by design: refreshing is a deliberate
+# local step (bash scripts/winget-manifest.sh) so a stale manifest surfaces
+# as red CI with a one-line fix instead of a surprise commit on main.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Manifest matches latest release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Check manifest is current
+        run: bash scripts/winget-manifest.sh --check

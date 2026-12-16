@@ -1,17 +1,19 @@
 # Winget installer manifest for ValkyrieSSH (issue #64).
 # Schema: https://docs.microsoft.com/windows/package-manager/package/manifest
 #
+# Keep in sync with the latest GitHub Release: run `scripts/winget-manifest.sh`
+# after each release publishes (CI enforces this via .github/workflows/winget-manifest.yml).
+#
 # Notes for whoever submits this to the winget-pkgs repo:
 #   - PackageIdentifier must stay `mwbreur.ValkyrieSSH` (Publisher.PackageName).
-#   - Version must match the latest git tag (v2.6.2 -> 2.6.2, no "v" prefix).
-#   - InstallerType is `nsis`: crates/valkyriessh-gui/tauri.conf.json lists
-#     "nsis" among bundle targets, and install.sh consumes the release asset
-#     `ValkyrieSSH-x86_64-setup.exe`.
-#   - InstallerSha256 must be filled in from the release's SHA256SUMS file
-#     (https://github.com/mwbreur/ValkyrieSSH/releases/download/v<version>/SHA256SUMS).
-#     `winget validate` / wingetcreate will reject the placeholder below.
+#   - Version matches the release tag without the "v" prefix.
+#   - InstallerType is `nsis`: release.yml's Windows GUI job publishes
+#     `ValkyrieSSH-x86_64-setup.exe`, and install.sh consumes the same asset.
+#   - InstallerSha256 comes from the release's SHA256SUMS file; the refresh
+#     script fills it automatically. See packaging/winget/README.md for the
+#     winget-pkgs submission steps (the actual PR is still pending).
 PackageIdentifier: mwbreur.ValkyrieSSH
-PackageVersion: 2.6.2
+PackageVersion: 2.7.1
 PackageName: ValkyrieSSH
 PackageLocale: en-US
 Publisher: mwbreur
@@ -38,12 +40,11 @@ Tags:
   - dashboard
   - sysadmin
 ReleaseNotes: https://github.com/mwbreur/ValkyrieSSH/blob/main/CHANGELOG.md
-ReleaseNotesUrl: https://github.com/mwbreur/ValkyrieSSH/releases/tag/v2.6.2
+ReleaseNotesUrl: https://github.com/mwbreur/ValkyrieSSH/releases/tag/v2.7.1
 Installers:
   - Architecture: x64
     InstallerType: nsis
-    InstallerUrl: https://github.com/mwbreur/ValkyrieSSH/releases/download/v2.6.2/ValkyrieSSH-x86_64-setup.exe
-    # TODO(submitter): replace with the sha256 of the release asset from SHA256SUMS.
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerUrl: https://github.com/mwbreur/ValkyrieSSH/releases/download/v2.7.1/ValkyrieSSH-x86_64-setup.exe
+    InstallerSha256: 05be1e192b377d607d0ae2d65903517d3df9140bd88ebb5d12aa50b7c6fa4438
 ManifestType: installer
 ManifestVersion: 1.6.0

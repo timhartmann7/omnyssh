@@ -8,6 +8,8 @@ import type {
   ContainerListDto,
   AiChatDto,
   AiCommandError,
+  AiConnectionTestDto,
+  AiDiagnosticsDto,
   AiHealthDto,
   ConfirmationsConfigDto,
   CloudSyncStatusDto,
@@ -689,6 +691,45 @@ export async function askAssistant(message: string): Promise<AiChatOutcome> {
 export type AiChatOutcome =
   | { status: "ok"; data: AiChatDto }
   | { status: "error"; error: AiCommandError };
+
+// ---------------------------------------------------------------------------
+// AI provider controls (issue 107). Keyless by design — no credential parameter
+// exists on any of these wrappers, so none can be passed or echoed. The panel
+// persists the [ai] section through `saveAiProviderSettings`, probes it with one
+// bounded `testAiConnection` call, and falls back to model-free help via
+// `getAiDiagnostics` when no model is configured.
+// ---------------------------------------------------------------------------
+
+/** Persist the `[ai]` section from the settings panel; rejects with the backend's message. */
+export async function saveAiProviderSettings(
+  enabled: boolean,
+  endpoint: string,
+  model: string,
+  timeoutSecs: number,
+  maxTokens: number,
+): Promise<AiHealthDto> {
+  const res = await commands.aiSaveConfig(enabled, endpoint, model, timeoutSecs, maxTokens);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** One bounded connectivity probe; always resolves (unreachable is a rendered outcome). */
+export async function testAiConnection(
+  endpoint: string,
+  model: string,
+  timeoutSecs: number,
+): Promise<AiConnectionTestDto> {
+  const res = await commands.aiTestConnection(endpoint, model, timeoutSecs);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Deterministic built-in help — every check derives locally, no model needed. */
+export async function getAiDiagnostics(): Promise<AiDiagnosticsDto> {
+  const res = await commands.aiDiagnostics();
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
 
 // ---------------------------------------------------------------------------
 // Cloud sync (#66, phase 3). The session sync key is a per-call argument — it is

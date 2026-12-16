@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use valkyriessh_core::ai::{AiError, Capabilities};
+use valkyriessh_core::ai::{AiDiagnostics, AiError, Capabilities};
 use valkyriessh_core::config::app_config::{
     ConfirmationsConfig, GeneralConfig, ThresholdConfig, UpdateConfig,
 };
@@ -971,6 +971,47 @@ impl From<AiError> for AiCommandError {
             AiError::Transport(_) | AiError::Timeout(_) => AiErrorKindDto::Provider,
         };
         Self::new(kind, error.to_string())
+    }
+}
+
+/// Result of the bounded provider probe `ai_test_connection` returns (issue 107).
+/// Always an `Ok` value: "unreachable" is a renderable outcome (`reachable = false`
+/// plus the redacted detail), not an IPC failure. No credential ever rides along —
+/// this surface is keyless by design and cannot echo one.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConnectionTestDto {
+    /// Whether the endpoint answered the bounded `GET /models` probe.
+    pub reachable: bool,
+    /// Human-facing detail for the settings panel; secret-looking material in a
+    /// failure message is scrubbed by the core redactor before it gets here.
+    pub detail: String,
+}
+
+/// The deterministic checks `ai_diagnostics` returns (issue 107): every field derives
+/// from the filesystem/environment/config, never from a model — this is the built-in
+/// help that works with NO model configured. Mirrors the core `AiDiagnostics`.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDiagnosticsDto {
+    /// An SSH client resolves (configured command or stock `ssh`).
+    pub ssh_available: bool,
+    /// A local agent answers.
+    pub agent_available: bool,
+    /// The app config parsed.
+    pub config_ok: bool,
+    /// Parse error text when `config_ok` is false.
+    pub config_error: Option<String>,
+}
+
+impl From<AiDiagnostics> for AiDiagnosticsDto {
+    fn from(d: AiDiagnostics) -> Self {
+        Self {
+            ssh_available: d.ssh_available,
+            agent_available: d.agent_available,
+            config_ok: d.config_ok,
+            config_error: d.config_error,
+        }
     }
 }
 #[cfg(test)]

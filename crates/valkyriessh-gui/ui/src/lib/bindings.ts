@@ -1071,6 +1071,47 @@ async aiChat(message: string) : Promise<Result<AiChatDto, AiCommandError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Persist the `[ai]` section from the settings panel (issue 107). This is the first
+ * caller of core `save_ai_config`; input is validated and clamped deterministically
+ * before anything is written, and the answer echoes the effective health snapshot —
+ * never any credential, because none is accepted on this surface.
+ */
+async aiSaveConfig(enabled: boolean, endpoint: string, model: string, timeoutSecs: number, maxTokens: number) : Promise<Result<AiHealthDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_save_config", { enabled, endpoint, model, timeoutSecs, maxTokens }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * One bounded connectivity probe against the panel's endpoint (issue 107): the
+ * provider's own health() check — a single `GET /models`, never retried or polled in
+ * the background. Unreachable is a renderable outcome (`reachable = false` with the
+ * redacted detail), not an IPC error; only invalid input returns a typed refusal.
+ */
+async aiTestConnection(endpoint: string, model: string, timeoutSecs: number) : Promise<Result<AiConnectionTestDto, AiCommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_test_connection", { endpoint, model, timeoutSecs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The deterministic built-in help (issue 107): every check derives from the
+ * filesystem/environment/config and needs no model — exactly what the assistant
+ * screen renders while none is configured. Never touches the network.
+ */
+async aiDiagnostics() : Promise<Result<AiDiagnosticsDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ai_diagnostics") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1162,6 +1203,44 @@ export type AiChatDto = { reply: string; model: string }
  * string-matching the message.
  */
 export type AiCommandError = { kind: AiErrorKindDto; message: string }
+/**
+ * Result of the bounded provider probe `ai_test_connection` returns (issue 107).
+ * Always an `Ok` value: "unreachable" is a renderable outcome (`reachable = false`
+ * plus the redacted detail), not an IPC failure. No credential ever rides along —
+ * this surface is keyless by design and cannot echo one.
+ */
+export type AiConnectionTestDto = { 
+/**
+ * Whether the endpoint answered the bounded `GET /models` probe.
+ */
+reachable: boolean; 
+/**
+ * Human-facing detail for the settings panel; secret-looking material in a
+ * failure message is scrubbed by the core redactor before it gets here.
+ */
+detail: string }
+/**
+ * The deterministic checks `ai_diagnostics` returns (issue 107): every field derives
+ * from the filesystem/environment/config, never from a model — this is the built-in
+ * help that works with NO model configured. Mirrors the core `AiDiagnostics`.
+ */
+export type AiDiagnosticsDto = { 
+/**
+ * An SSH client resolves (configured command or stock `ssh`).
+ */
+sshAvailable: boolean; 
+/**
+ * A local agent answers.
+ */
+agentAvailable: boolean; 
+/**
+ * The app config parsed.
+ */
+configOk: boolean; 
+/**
+ * Parse error text when `config_ok` is false.
+ */
+configError: string | null }
 /**
  * Machine-readable reason `ai_chat` refused (#17). The future settings screen switches
  * on `kind`; `message` is the human-facing text.

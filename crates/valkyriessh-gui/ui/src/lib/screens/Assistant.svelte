@@ -6,15 +6,41 @@
   // or has no model configured the screen stays visible but is clearly disabled:
   // the composer refuses input and a banner explains why. Nothing here re-derives
   // config state beyond what `AiHealthDto` already reports.
+  //
+  // Issue 107 adds the provider controls to this screen: in the disabled/unconfigured
+  // state a settings panel persists the [ai] section (`ai_save_config`), probes it
+  // with one bounded connectivity check (`ai_test_connection`), and — when no model
+  // is configured — deterministic built-in help (`ai_diagnostics`) replaces the bare
+  // error. The surface is keyless: there is no credential field anywhere in this
+  // panel, by design.
   import { onMount } from 'svelte';
-  import type { AiErrorKindDto } from '#lib/bindings';
+  import type { AiConnectionTestDto, AiErrorKindDto } from '#lib/bindings';
   import { Button, Chip, Icon } from '#lib/theme';
+  import { testAiConnection } from '#lib/ipc/commands';
   import { assistant, isUsable } from '#lib/stores/assistant';
 
   let draft = $state('');
   let transcriptEl: HTMLDivElement | undefined = $state();
 
-  onMount(() => void assistant.refreshHealth());
+  // Settings-panel form state (issue 107). Seeds mirror the core defaults: a loopback
+  // endpoint keeps everything local unless the user opts into a remote provider.
+  let settingsEnabled = $state(false);
+  let settingsEndpoint = $state('http://127.0.0.1:8080/v1');
+  let settingsModel = $state('');
+  let settingsTimeoutSecs = $state(30);
+  let settingsMaxTokens = $state(2048);
+  let testing = $state(false);
+  let testResult: AiConnectionTestDto | null = $state(null);
+  let testError: string | null = $state(null);
+  let saveError: string | null = $state(null);
+  let saved = $state(false);
+
+  onMount(() => {
+    void assistant.refreshHealth();
+    // Deterministic help is model-free — fetch it up front so the unconfigured
+    // state renders checks instead of an error.
+    void assistant.refreshDiagnostics();
+  });
 
   // Keep the newest line visible as the conversation grows.
   $effect(() => {
@@ -56,9 +82,46 @@
     if ($assistant.healthError !== null) return $assistant.healthError;
     const h = $assistant.health;
     if (h === null) return 'Checking assistant status…';
-    if (!h.enabled) return 'The AI assistant is disabled. Enable it in your config ([ai] section), then refresh.';
+    if (!h.enabled) return 'The AI assistant is disabled. Enable it in the provider settings below, then save.';
     if (h.capabilities === null) return 'The assistant has no model configured yet. Set a model in the [ai] section, then refresh.';
     return '';
+  }
+
+  /** Effective bound helpers shown next to the numeric inputs (core clamps). */
+  const TIMEOUT_HINT = '5–300 seconds';
+  const TOKENS_HINT = '64–8192 tokens';
+
+  /** One bounded probe from the panel's current values; never retries or polls. */
+  async function runConnectionTest(): Promise<void> {
+    if (testing) return;
+    testing = true;
+    testResult = null;
+    testError = null;
+    try {
+      testResult = await testAiConnection(settingsEndpoint, settingsModel, settingsTimeoutSecs);
+    } catch (e) {
+      testError = e instanceof Error ? e.message : String(e);
+    } finally {
+      testing = false;
+    }
+  }
+
+  /** Persist the panel values; the returned health snapshot lands in the store. */
+  async function saveSettings(): Promise<void> {
+    saveError = null;
+    saved = false;
+    try {
+      await assistant.saveProviderSettings(
+        settingsEnabled,
+        settingsEndpoint,
+        settingsModel,
+        settingsTimeoutSecs,
+        settingsMaxTokens
+      );
+      saved = true;
+    } catch (e) {
+      saveError = e instanceof Error ? e.message : String(e);
+    }
   }
 </script>
 
@@ -109,8 +172,119 @@
 
   <!-- Clearly-disabled state while `[ai]` is off or unconfigured (default posture). -->
   {#if !usable}
-    <div role="status" class="mb-3 rounded-lg border border-default bg-surface-inset px-4 py-2.5 text-sm text-muted">
-      {disabledReason()}
+    {#if $assistant.health === null || !$assistant.health.enabled}
+      <div role="status" class="mb-3 rounded-lg border border-default bg-surface-inset px-4 py-2.5 text-sm text-muted">
+        {disabledReason()}
+      </div>
+    {/if}
+
+    <!-- Deterministic built-in help (issue 107): every check is local and needs no
+         model, so this replaces the bare "no model" error in the unconfigured state. -->
+    {#if $assistant.health !== null && $assistant.health.enabled && $assistant.health.capabilities === null}
+      <div role="status" class="mb-3 rounded-lg border border-default bg-surface-inset px-4 py-3 text-sm">
+        <p class="font-medium">Built-in checks — no model required</p>
+        {#if $assistant.diagnostics !== null}
+          <ul class="mt-1.5 space-y-0.5 text-muted">
+            <li>SSH client: {$assistant.diagnostics.sshAvailable ? 'available' : 'not found on this machine'}</li>
+            <li>Local SSH agent: {$assistant.diagnostics.agentAvailable ? 'running' : 'not running'}</li>
+            <li>
+              Config file:
+              {$assistant.diagnostics.configOk
+                ? 'parsed successfully'
+                : `could not be parsed (${$assistant.diagnostics.configError ?? 'unknown error'})`}
+            </li>
+          </ul>
+          <p class="mt-1.5 text-muted">Set a model below to enable chat — nothing is sent anywhere until you do.</p>
+        {:else if $assistant.diagnosticsError !== null}
+          <p class="mt-1.5 text-muted">Checks unavailable: {$assistant.diagnosticsError}</p>
+        {:else}
+          <p class="mt-1.5 text-muted" role="status">Running checks…</p>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- Provider settings panel (issue 107): visible while the assistant is disabled
+         or unconfigured. Keyless by design — there is no credential field here. -->
+    <div class="mb-3 rounded-lg border border-default bg-surface p-4">
+      <p class="text-sm font-medium">Provider settings</p>
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        <label class="flex items-center gap-2 text-sm text-muted">
+          <input type="checkbox" bind:checked={settingsEnabled} class="h-4 w-4 accent-current" />
+          Enable assistant
+        </label>
+        <label class="flex flex-col gap-1 text-sm text-muted">
+          Model
+          <input
+            type="text"
+            bind:value={settingsModel}
+            placeholder="e.g. llama3"
+            class="rounded-md border border-default bg-surface px-2.5 py-1.5 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          />
+        </label>
+        <label class="flex flex-col gap-1 text-sm text-muted">
+          Endpoint URL
+          <input
+            type="text"
+            bind:value={settingsEndpoint}
+            placeholder="http://127.0.0.1:8080/v1"
+            class="rounded-md border border-default bg-surface px-2.5 py-1.5 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          />
+        </label>
+        <div class="grid grid-cols-2 gap-3">
+          <label class="flex flex-col gap-1 text-sm text-muted">
+            Timeout (s)
+            <input
+              type="number"
+              min="5"
+              max="300"
+              bind:value={settingsTimeoutSecs}
+              class="rounded-md border border-default bg-surface px-2.5 py-1.5 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            />
+            <span class="text-xs">{TIMEOUT_HINT}</span>
+          </label>
+          <label class="flex flex-col gap-1 text-sm text-muted">
+            Max tokens
+            <input
+              type="number"
+              min="64"
+              max="8192"
+              bind:value={settingsMaxTokens}
+              class="rounded-md border border-default bg-surface px-2.5 py-1.5 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            />
+            <span class="text-xs">{TOKENS_HINT}</span>
+          </label>
+        </div>
+      </div>
+      <div class="mt-3 flex items-center gap-2">
+        <Button variant="primary" onclick={() => void saveSettings()}>Save</Button>
+        <Button variant="secondary" disabled={testing} onclick={() => void runConnectionTest()}>
+          {testing ? 'Testing…' : 'Test connection'}
+        </Button>
+        {#if saved}
+          <span class="text-sm text-muted" role="status">Settings saved.</span>
+        {/if}
+      </div>
+      {#if testResult !== null}
+        <p
+          role="status"
+          class="mt-2 text-sm {testResult.reachable ? 'text-muted' : 'text-status-crit'}"
+        >
+          {testResult.reachable ? 'Reachable' : 'Unreachable'} — {testResult.detail}
+        </p>
+      {/if}
+      {#if testError !== null}
+        <p role="alert" class="mt-2 text-sm text-status-crit">{testError}</p>
+      {/if}
+      {#if saveError !== null}
+        <p role="alert" class="mt-2 text-sm text-status-crit">{saveError}</p>
+      {/if}
+      <!-- Data-retention disclosure: local-only is the default; a remote endpoint is
+           an explicit opt-in that sends prompts off this machine. -->
+      <p class="mt-3 border-t border-default pt-2 text-xs text-muted">
+        Data retention: everything stays on this machine by default — chat only leaves it when you
+        point the endpoint at a remote provider, which is an explicit opt-in flagged above. No API
+        key is requested or stored; only keyless endpoints are supported in this release.
+      </p>
     </div>
   {/if}
 

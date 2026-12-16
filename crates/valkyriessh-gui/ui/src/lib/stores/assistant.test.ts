@@ -6,7 +6,14 @@ import type { AiHealthDto } from '#lib/bindings';
 // a Tauri runtime — same pattern as commands.test.ts (fresh module per test).
 const getAiHealth = vi.fn();
 const askAssistant = vi.fn();
-vi.mock('#lib/ipc/commands', () => ({ getAiHealth, askAssistant }));
+const getAiDiagnostics = vi.fn();
+const saveAiProviderSettings = vi.fn();
+vi.mock('#lib/ipc/commands', () => ({
+  getAiHealth,
+  askAssistant,
+  getAiDiagnostics,
+  saveAiProviderSettings
+}));
 
 async function fresh() {
   vi.resetModules();
@@ -49,6 +56,8 @@ describe('assistant store lifecycle', () => {
   beforeEach(() => {
     getAiHealth.mockReset();
     askAssistant.mockReset();
+    getAiDiagnostics.mockReset();
+    saveAiProviderSettings.mockReset();
   });
 
   it('refreshHealth stores the snapshot and clears a previous fetch error', async () => {
@@ -141,7 +150,9 @@ describe('pure reducers', () => {
       healthError: null,
       pending: true,
       failure: null,
-      messages: [{ role: 'user', text: 'hi' }]
+      messages: [{ role: 'user', text: 'hi' }],
+      diagnostics: null,
+      diagnosticsError: null
     });
   });
 
@@ -151,5 +162,70 @@ describe('pure reducers', () => {
     const done = reduceChatSuccess(started, { status: 'ok', data: { reply: 'a', model: 'm' } });
     expect(done.pending).toBe(false);
     expect(done.messages.map((msg) => msg.role)).toEqual(['user', 'assistant']);
+  });
+});
+
+// Issue 107 provider controls: deterministic help + settings persistence ride the
+// same store, so their transitions are asserted with the same fake-IPC pattern.
+describe('issue 107 provider controls — diagnostics and settings', () => {
+  beforeEach(() => {
+    getAiHealth.mockReset();
+    askAssistant.mockReset();
+    getAiDiagnostics.mockReset();
+    saveAiProviderSettings.mockReset();
+  });
+
+  it('refreshDiagnostics stores the deterministic checks and clears a previous error', async () => {
+    const { assistant } = await fresh();
+    getAiDiagnostics.mockResolvedValue({
+      sshAvailable: true,
+      agentAvailable: false,
+      configOk: true,
+      configError: null
+    });
+    await assistant.refreshDiagnostics();
+    expect(get(assistant).diagnostics).toEqual({
+      sshAvailable: true,
+      agentAvailable: false,
+      configOk: true,
+      configError: null
+    });
+    expect(get(assistant).diagnosticsError).toBeNull();
+  });
+
+  it('refreshDiagnostics records the failure message when the command errors', async () => {
+    const { assistant } = await fresh();
+    getAiDiagnostics.mockRejectedValue(new Error('checks unavailable'));
+    await assistant.refreshDiagnostics();
+    expect(get(assistant).diagnosticsError).toBe('checks unavailable');
+  });
+
+  it('saveProviderSettings persists through the wrapper and folds the health snapshot in', async () => {
+    const { assistant } = await fresh();
+    const savedHealth = health({ enabled: false, capabilities: null });
+    saveAiProviderSettings.mockResolvedValue(savedHealth);
+    const returned = await assistant.saveProviderSettings(false, 'http://127.0.0.1:8080/v1', '', 30, 2048);
+    expect(returned).toEqual(savedHealth);
+    expect(saveAiProviderSettings).toHaveBeenCalledWith(
+      false,
+      'http://127.0.0.1:8080/v1',
+      '',
+      30,
+      2048
+    );
+    expect(get(assistant).health).toEqual(savedHealth);
+    expect(get(assistant).healthError).toBeNull();
+  });
+
+  it('saveProviderSettings rejects with the backend message and leaves health untouched', async () => {
+    const { assistant } = await fresh();
+    getAiHealth.mockResolvedValue(health());
+    await assistant.refreshHealth();
+    saveAiProviderSettings.mockRejectedValue(new Error('failed to save AI settings: disk full'));
+    await expect(
+      assistant.saveProviderSettings(true, 'ftp://x/v1', 'm', 30, 512)
+    ).rejects.toThrow('failed to save AI settings: disk full');
+    // The failed save must not pretend the config changed.
+    expect(get(assistant).health).toEqual(health());
   });
 });

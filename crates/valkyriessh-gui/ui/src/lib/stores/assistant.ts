@@ -1,6 +1,12 @@
 import { writable } from 'svelte/store';
-import type { AiErrorKindDto, AiHealthDto } from '#lib/bindings';
-import { askAssistant, getAiHealth, type AiChatOutcome } from '#lib/ipc/commands';
+import type { AiDiagnosticsDto, AiErrorKindDto, AiHealthDto } from '#lib/bindings';
+import {
+  askAssistant,
+  getAiDiagnostics,
+  getAiHealth,
+  saveAiProviderSettings,
+  type AiChatOutcome
+} from '#lib/ipc/commands';
 
 // The assistant screen's state (#17, Phase-2b). It mirrors exactly what the
 // foundation exposes: `ai_health` says whether the assistant is enabled and
@@ -32,10 +38,22 @@ export interface AssistantState {
   pending: boolean;
   /** The most recent typed refusal, or null when the last turn succeeded. */
   failure: AssistantFailure | null;
+  /** Latest deterministic checks from `ai_diagnostics`; null until fetched. */
+  diagnostics: AiDiagnosticsDto | null;
+  /** Why the last diagnostics fetch failed, if it did. */
+  diagnosticsError: string | null;
 }
 
 export function initialState(): AssistantState {
-  return { health: null, healthError: null, messages: [], pending: false, failure: null };
+  return {
+    health: null,
+    healthError: null,
+    messages: [],
+    pending: false,
+    failure: null,
+    diagnostics: null,
+    diagnosticsError: null
+  };
 }
 
 /** Whether a chat could actually get an answer right now: enabled *and* a model
@@ -82,6 +100,17 @@ export const reduceChatFailure = (s: AssistantState, failure: AssistantFailure):
   failure
 });
 
+export const reduceDiagnostics = (s: AssistantState, diagnostics: AiDiagnosticsDto): AssistantState => ({
+  ...s,
+  diagnostics,
+  diagnosticsError: null
+});
+
+export const reduceDiagnosticsFailure = (s: AssistantState, message: string): AssistantState => ({
+  ...s,
+  diagnosticsError: message
+});
+
 function createAssistant() {
   const { subscribe, set, update } = writable<AssistantState>(initialState());
   // One turn at a time: the backend bounds each request by a wall-clock timeout,
@@ -102,6 +131,30 @@ function createAssistant() {
       } catch (e) {
         update((s) => reduceHealthFailure(s, messageOf(e)));
       }
+    },
+    /** Re-read the deterministic built-in checks (issue 107): local-only, no model
+     * needed — this is what the screen renders while none is configured. */
+    async refreshDiagnostics(): Promise<void> {
+      try {
+        const diagnostics = await getAiDiagnostics();
+        update((s) => reduceDiagnostics(s, diagnostics));
+      } catch (e) {
+        update((s) => reduceDiagnosticsFailure(s, messageOf(e)));
+      }
+    },
+    /** Persist the settings-panel `[ai]` values and fold the returned health snapshot
+     * into state. Rejects with the backend's message so the panel can show it; the
+     * keyless surface accepts no credential here — or anywhere else (issue 107). */
+    async saveProviderSettings(
+      enabled: boolean,
+      endpoint: string,
+      model: string,
+      timeoutSecs: number,
+      maxTokens: number
+    ): Promise<AiHealthDto> {
+      const health = await saveAiProviderSettings(enabled, endpoint, model, timeoutSecs, maxTokens);
+      update((s) => reduceHealth(s, health));
+      return health;
     },
     /** Send one turn. Empty input and concurrent sends are ignored; the typed
      * refusal (if any) lands in `failure` with its `kind` intact. Returns whether

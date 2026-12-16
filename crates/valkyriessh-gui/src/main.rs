@@ -16,7 +16,7 @@ mod menu;
 mod state;
 mod tray;
 
-use commands::ai::{ai_chat, ai_health};
+use commands::ai::{ai_chat, ai_diagnostics, ai_health, ai_save_config, ai_test_connection};
 use commands::auth::{answer_host_key, answer_kbd_challenge, answer_password, unlock_identity};
 use commands::clipboard::{clipboard_read_text, clipboard_write_text};
 use commands::hosts::{delete_host, list_hosts, refresh_metrics, reload_hosts, save_host};
@@ -205,10 +205,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sync_preview,
             sync_apply,
             sync_push,
-            // AI assistant foundation (#17, Phase-2a). Unwired this wave: the Svelte
-            // screen comes in a follow-up PR; these commands exist ahead of any caller.
             ai_health,
             ai_chat,
+            // Provider controls + deterministic help (issue 107): persist the [ai]
+            // section, one bounded connectivity probe, model-free built-in help.
+            ai_save_config,
+            ai_test_connection,
+            ai_diagnostics,
         ])
         .events(collect_events![
             events::HostsLoaded,

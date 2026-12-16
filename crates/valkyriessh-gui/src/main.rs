@@ -40,6 +40,7 @@ use commands::snippets::{
     delete_snippet, execute_snippet, list_snippets, save_snippet, stop_snippet_run,
 };
 use commands::sync::{sync_apply, sync_configure, sync_preview, sync_push, sync_status};
+use commands::sync_history::{sync_history_apply, sync_history_list, sync_history_preview};
 use commands::terminal::{
     terminal_close, terminal_copy, terminal_open, terminal_paste, terminal_resize, terminal_write,
 };
@@ -206,6 +207,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sync_preview,
             sync_apply,
             sync_push,
+            // Sync restore history (issue 106): sealed generations can be listed,
+            // previewed (zero writes) and applied behind explicit confirmation.
+            sync_history_list,
+            sync_history_preview,
+            sync_history_apply,
             // Connection diagnostics (#105): user-triggered health checks.
             test_connection,
             quick_check,

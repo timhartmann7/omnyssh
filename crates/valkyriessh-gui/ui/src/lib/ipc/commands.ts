@@ -17,6 +17,7 @@ import type {
   DiagnosticsReportDto,
   FileEntryDto,
   GeneralConfigDto,
+  GenerationMetaDto,
   HostDto,
   HostInputDto,
   PuttySessionDto,
@@ -789,6 +790,40 @@ export async function applySync(
 /** Push this machine's allowlisted state (hosts, settings, vault host-name refs). */
 export async function pushSync(masterKey: string): Promise<string[]> {
   const res = await commands.syncPush(masterKey);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// Sync restore history (issue 106). Generations are sealed after each push;
+// listing is metadata-only (no key), preview is pure, and apply is gated on an
+// explicit confirmation that the backend also enforces for destructive plans.
+// ---------------------------------------------------------------------------
+
+/** List sealed restore generations — metadata only, no sync key needed. */
+export async function listSyncHistory(): Promise<GenerationMetaDto[]> {
+  const res = await commands.syncHistoryList();
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Preview what restoring a generation would do locally — pure, nothing is written. */
+export async function previewRestore(
+  generationId: string,
+  masterKey: string,
+): Promise<SyncPreviewDto> {
+  const res = await commands.syncHistoryPreview(generationId, masterKey);
+  if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+/** Apply a restore; `confirmed` gates destructive plans at the backend too. */
+export async function applyRestore(
+  generationId: string,
+  masterKey: string,
+  confirmed: boolean,
+): Promise<SyncImportReportDto> {
+  const res = await commands.syncHistoryApply(generationId, masterKey, confirmed);
   if (res.status === "error") throw new Error(res.error);
   return res.data;
 }

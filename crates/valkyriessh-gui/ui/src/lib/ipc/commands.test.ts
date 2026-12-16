@@ -172,3 +172,51 @@ describe('diagnostics command wrappers', () => {
     await expect(quickCheck('nope')).rejects.toThrow('Unknown host "nope"');
   });
 });
+
+describe('sync history command wrappers (issue 106)', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it('listSyncHistory calls sync_history_list with no arguments', async () => {
+    const generations = [
+      { generationId: 'g1', createdAtMs: 1734432000000, hosts: 3, settings: 1, vaultRefs: null },
+    ];
+    invoke.mockResolvedValue(generations);
+    const { listSyncHistory } = await fresh();
+    await expect(listSyncHistory()).resolves.toEqual(generations);
+    // No arguments at all — the generated binding omits the payload entirely.
+    expect(invoke).toHaveBeenCalledWith('sync_history_list');
+  });
+
+  it('previewRestore passes id and key under their backend parameter names', async () => {
+    const preview = { changes: [], conflictCount: 0, hasLocalChanges: false };
+    invoke.mockResolvedValue(preview);
+    const { previewRestore } = await fresh();
+    await expect(previewRestore('g1', 'sesskey')).resolves.toEqual(preview);
+    expect(invoke).toHaveBeenCalledWith('sync_history_preview', {
+      generationId: 'g1',
+      masterKey: 'sesskey'
+    });
+  });
+
+  it('applyRestore passes confirmed through to the backend', async () => {
+    const report = { applied: ['hosts'], skipped: [] };
+    invoke.mockResolvedValue(report);
+    const { applyRestore } = await fresh();
+    await expect(applyRestore('g1', 'sesskey', true)).resolves.toEqual(report);
+    expect(invoke).toHaveBeenCalledWith('sync_history_apply', {
+      generationId: 'g1',
+      masterKey: 'sesskey',
+      confirmed: true
+    });
+  });
+
+  it('a wrong-key rejection surfaces as an Error carrying the backend text', async () => {
+    invoke.mockRejectedValue(
+      "restore data could not be opened — the sync key is wrong or the stored generation is corrupted"
+    );
+    const { previewRestore } = await fresh();
+    await expect(previewRestore('g1', 'wrong')).rejects.toThrow(/sync key is wrong/);
+  });
+});

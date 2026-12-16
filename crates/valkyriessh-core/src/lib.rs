@@ -14,6 +14,10 @@ pub mod diagnostics;
 pub mod event;
 pub mod ssh;
 pub mod sync;
+/// Encrypted restore points for cloud sync (issue 106): sealed generation
+/// snapshots, retention pruning, and preview/apply rollback that rides the same
+/// import transaction engine as user_sync.
+pub mod sync_history;
 pub mod update;
 /// User-facing cloud-sync orchestration (issue #66 phase 3): allowlisted export/import,
 /// preview-before-overwrite, per-session sync key. Built on the `sync` engine.

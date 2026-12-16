@@ -4,7 +4,12 @@
   // and the update preferences (`check_on_startup`) + a manual update check. Update prefs
   // persist to the shared config via `save_update_config`; the rest are frontend prefs.
   import { onMount } from 'svelte';
-  import type { CloudSyncStatusDto, SyncPreviewDto, UpdateConfigDto } from '#lib/bindings';
+  import type {
+    CloudSyncStatusDto,
+    GenerationMetaDto,
+    SyncPreviewDto,
+    UpdateConfigDto
+  } from '#lib/bindings';
   import { Surface, Icon } from '#lib/theme';
   import Select from '#lib/components/Select.svelte';
   import { theme } from '#lib/stores/theme';
@@ -32,6 +37,9 @@
     previewSync,
     applySync,
     pushSync,
+    listSyncHistory,
+    previewRestore,
+    applyRestore,
     saveSyncConfig,
     loadUpdateConfig,
     saveUpdateConfig,
@@ -194,8 +202,100 @@
     try {
       const pushed = await pushSync(syncKey);
       syncNotice = `Pushed: ${pushed.join(', ')}.`;
+      void loadHistory(); // a successful push sealed a new restore generation (issue 106)
     } catch (e) {
       syncError = message(e);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  // Sync restore history (issue 106): sealed generations recorded after each push.
+  // Listing needs no key; preview and apply reuse the session sync key field above —
+  // entered per call, never stored. Apply is gated by an explicit confirmation
+  // checkbox so nothing can be restored without seeing the preview first (and the
+  // backend refuses destructive plans without `confirmed` as a second gate).
+  let historyGenerations = $state<GenerationMetaDto[] | null>(null);
+  let historyError = $state<string | null>(null);
+  let historyNotice = $state<string | null>(null);
+  let historyPreview = $state<SyncPreviewDto | null>(null);
+  let historySelectedId = $state<string | null>(null);
+  let restoreConfirmed = $state(false);
+
+  /// A restore is destructive when it would replace, overwrite or conflict with
+  /// local entries — mirrors the backend's refusal rule for unconfirmed applies.
+  function restoreIsDestructive(preview: SyncPreviewDto): boolean {
+    return preview.conflictCount > 0 || preview.hasLocalChanges;
+  }
+
+  /// Per-category counts as a one-liner; `null` means the category was not part
+  /// of that generation.
+  function generationCounts(gen: GenerationMetaDto): string {
+    const parts: string[] = [];
+    if (gen.hosts !== null) parts.push(`${gen.hosts} host(s)`);
+    if (gen.settings !== null) parts.push(gen.settings > 0 ? 'settings' : 'no settings');
+    if (gen.vaultRefs !== null) parts.push(`${gen.vaultRefs} vault ref(s)`);
+    return parts.length > 0 ? parts.join(', ') : 'empty generation';
+  }
+
+  async function loadHistory(): Promise<void> {
+    historyError = null;
+    try {
+      historyGenerations = await listSyncHistory();
+    } catch (e) {
+      historyError = message(e);
+    }
+  }
+
+  async function runHistoryPreview(generationId: string): Promise<void> {
+    if (syncKey === '') {
+      historyError = 'Enter the session sync key to preview a generation.';
+      return;
+    }
+    syncBusy = true;
+    historyError = null;
+    historyNotice = null;
+    historyPreview = null;
+    restoreConfirmed = false;
+    try {
+      historyPreview = await previewRestore(generationId, syncKey);
+      historySelectedId = generationId;
+    } catch (e) {
+      historyError = message(e);
+      historySelectedId = null;
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  /// Cancelling only clears the view — the backend preview wrote nothing, so
+  /// local state is untouched either way (issue 106 acceptance).
+  function cancelHistoryPreview(): void {
+    historyPreview = null;
+    historySelectedId = null;
+    restoreConfirmed = false;
+  }
+
+  async function runHistoryApply(): Promise<void> {
+    if (historyPreview === null || historySelectedId === null) return;
+    const destructive = restoreIsDestructive(historyPreview);
+    if (!restoreConfirmed) {
+      historyError = 'Tick the confirmation box before applying a restore.';
+      return;
+    }
+    syncBusy = true;
+    historyError = null;
+    historyNotice = null;
+    try {
+      const report = await applyRestore(
+        historySelectedId,
+        syncKey,
+        destructive ? restoreConfirmed : false
+      );
+      historyNotice = `Restore applied — ${report.applied.length} updated, ${report.skipped.length} skipped.`;
+      cancelHistoryPreview();
+    } catch (e) {
+      historyError = message(e);
     } finally {
       syncBusy = false;
     }
@@ -207,6 +307,8 @@
     // Cloud sync: a failed read leaves just this section in an error state and
     // never hides the rest of the settings.
     loadSyncStatus().then(applySyncStatus, (e) => (syncError = message(e)));
+    // Restore history (issue 106): metadata-only listing needs no key and never fails loudly.
+    loadHistory();
     try {
       updateConfig = await loadUpdateConfig();
       const config = await generalConfigStore.load();
@@ -1100,6 +1202,90 @@ async function saveGeneral() {
             {/if}
             {#if syncNotice !== null}
               <p class="text-xs text-muted">{syncNotice}</p>
+            {/if}
+          </div>
+
+          <div class="space-y-3 border-t border-default pt-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-medium">Restore history</h3>
+              <button
+                type="button"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                disabled={syncBusy}
+                onclick={loadHistory}
+              >
+                Refresh
+              </button>
+            </div>
+            {#if historyGenerations === null}
+              <p class="text-xs text-muted">Loading restore points…</p>
+            {:else if historyGenerations.length === 0}
+              <p class="text-xs text-muted">No restore points yet — one is sealed after each successful push.</p>
+            {:else}
+              <ul class="space-y-1">
+                {#each historyGenerations as gen (gen.generationId)}
+                  <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default px-3 py-2">
+                    <span class="text-sm tabular-nums">{new Date(gen.createdAtMs).toLocaleString()}</span>
+                    <span class="text-xs text-muted">{generationCounts(gen)}</span>
+                    <button
+                      type="button"
+                      class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      disabled={syncBusy}
+                      onclick={() => runHistoryPreview(gen.generationId)}
+                    >
+                      Preview
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#if historyPreview !== null && historySelectedId !== null}
+              <div class="space-y-2 rounded-lg border border-default p-3">
+                <p class="text-sm">Restore preview — generation <span class="font-mono">{historySelectedId}</span></p>
+                <ul class="space-y-1 text-xs">
+                  {#each historyPreview.changes as change (change.entryId)}
+                    <li class="flex items-start gap-2">
+                      <span class="shrink-0 font-mono text-muted">{change.entryId}</span>
+                      <span class={change.isConflict ? 'text-status-warn' : 'text-muted'}>{change.summary}</span>
+                    </li>
+                  {/each}
+                </ul>
+                {#if restoreIsDestructive(historyPreview)}
+                  <p class="text-xs text-status-warn">
+                    This restore would remove or overwrite local entries ({historyPreview.conflictCount} conflict(s)).
+                    Local files that drifted since the last sync are treated as conflicts — nothing is
+                    overwritten before you confirm below.
+                  </p>
+                {/if}
+                <label class="flex items-start gap-2 text-xs">
+                  <input type="checkbox" bind:checked={restoreConfirmed} />
+                  I understand applying this restore changes my local synced entries now; drifted local
+                  copies will be overwritten or removed.
+                </label>
+                <div class="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    disabled={syncBusy || !restoreConfirmed}
+                    onclick={runHistoryApply}
+                  >
+                    Apply restore
+                  </button>
+                  <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-strong px-4 py-1.5 text-sm text-fg transition hover:bg-accent hover:text-accent-fg disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    onclick={cancelHistoryPreview}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            {/if}
+            {#if historyError !== null}
+              <p class="text-xs text-status-warn">{historyError}</p>
+            {/if}
+            {#if historyNotice !== null}
+              <p class="text-xs text-muted">{historyNotice}</p>
             {/if}
           </div>
         </div>

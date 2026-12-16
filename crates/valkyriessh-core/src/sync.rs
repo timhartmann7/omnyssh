@@ -105,6 +105,14 @@ pub fn encrypt_blob(plaintext: &[u8], master: &str) -> Result<Vec<u8>, SyncError
     Ok(out)
 }
 
+/// Cheap structural check: do these bytes look like a sealed `VSC1` envelope?
+/// No key material is involved — listing surfaces use it to skip interrupted or
+/// structurally corrupt writes without paying argon2 per candidate. It is not
+/// an integrity proof; [`decrypt_blob`] remains the only way to trust contents.
+pub fn is_sealed_blob(blob: &[u8]) -> bool {
+    blob.len() >= MIN_BLOB_LEN && blob.starts_with(&MAGIC)
+}
+
 /// Open a `VSC1` envelope. A wrong passphrase, a flipped byte, or a truncated
 /// blob all surface as [`SyncError::DecryptFailed`] / [`SyncError::Corrupted`]
 /// — GCM makes tampering and a bad key indistinguishable.

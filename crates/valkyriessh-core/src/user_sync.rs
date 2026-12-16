@@ -174,6 +174,9 @@ pub async fn push_allowlisted(
     engine
         .sync_with_backend(backend, master_key, payloads)
         .await?;
+    // Issue 106: seal a local encrypted restore point now that the remote push
+    // succeeded — one hook call, recorded after durability on the backend.
+    crate::sync_history::record_after_push(engine, master_key, payloads)?;
     Ok(payloads.keys().cloned().collect())
 }
 
@@ -204,6 +207,16 @@ pub async fn push_selected(
             .push_entry(backend, id, plaintext, master_key)
             .await?;
         pushed.push(id.clone());
+    }
+    // Issue 106: seal a restore point of exactly what went remote (deselected
+    // entries never left this machine, so they are not part of the generation).
+    if !pushed.is_empty() {
+        let recorded: BTreeMap<String, Vec<u8>> = payloads
+            .iter()
+            .filter(|(id, _)| pushed.iter().any(|p| p == id.as_str()))
+            .map(|(id, payload)| (id.clone(), payload.clone()))
+            .collect();
+        crate::sync_history::record_after_push(engine, master_key, &recorded)?;
     }
     Ok(pushed)
 }

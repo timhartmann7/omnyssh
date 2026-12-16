@@ -1048,6 +1048,47 @@ async syncPush(masterKey: string) : Promise<Result<string[], string>> {
 }
 },
 /**
+ * List every completed restore generation, newest semantics left to the caller.
+ * Metadata only — no sync key needed, nothing decrypted, zero writes.
+ */
+async syncHistoryList() : Promise<Result<GenerationMetaDto[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_history_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Preview what restoring `generation_id` would do to current local state: the
+ * sealed payload is decrypted with the session key and run through the import
+ * planner against an empty manifest, so any drifted local file shows up as a
+ * conflict instead of being silently clobbered. Pure — nothing is written.
+ */
+async syncHistoryPreview(generationId: string, masterKey: string) : Promise<Result<SyncPreviewDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_history_preview", { generationId, masterKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Restore a generation through the same transaction engine path as an import.
+ * `confirmed` must be true when the plan would remove or overwrite local
+ * entries — apply then refuses outright otherwise, so an unconfirmed overwrite
+ * can never happen silently (issue 106 acceptance). Wrong key or corrupted
+ * generation fails before any write happens.
+ */
+async syncHistoryApply(generationId: string, masterKey: string, confirmed: boolean) : Promise<Result<SyncImportReportDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_history_apply", { generationId, masterKey, confirmed }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Full connection health check for a saved host (#105). Runs DNS, TCP
  * (every candidate address), handshake and auth as far as it can without
  * prompting; records one RTT sample because the user explicitly asked.
@@ -1421,6 +1462,32 @@ export type GeneralConfigDto = { refreshInterval: number; defaultShell: string; 
  * OSC 52 clipboard writes from remote apps are honoured (#58); false = opt out.
  */
 osc52Enabled: boolean }
+/**
+ * One restore point for the settings list — the non-secret sidecar fields only.
+ * `None` per category means that category was not part of the generation;
+ * counts are entry counts (for `settings`, 0 or 1).
+ */
+export type GenerationMetaDto = { 
+/**
+ * Unique id; also the file-name stem under the history directory.
+ */
+generationId: string; 
+/**
+ * Creation time (unix milliseconds), stamped at record time.
+ */
+createdAtMs: number; 
+/**
+ * Synced host count in the sealed payload.
+ */
+hosts: number | null; 
+/**
+ * Present (1) or absent when the category is not part of this generation.
+ */
+settings: number | null; 
+/**
+ * Vault-reference name count in the sealed payload.
+ */
+vaultRefs: number | null }
 /**
  * A host as the frontend sees it — password and private-key material omitted
  * (tech-gui.md §3.4). `hasKey` reports whether an identity file is configured;

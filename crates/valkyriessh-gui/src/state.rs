@@ -142,6 +142,11 @@ pub struct GuiState {
     /// The frontend declined the vault-setup prompt this session — the prompt stays
     /// suppressed until the app restarts.
     vault_declined: AtomicBool,
+    /// Session sync key (issue #99): entered in Settings for a preview/apply/push and
+    /// kept **in memory only** for the rest of this run so the opt-in background task
+    /// can seal rounds without asking again (§1 invariant 2). Never written to config,
+    /// disk, or logs; gone when the process exits. `None` until first entered.
+    sync_key: Arc<Mutex<Option<String>>>,
     /// Shared engine channel the bridge drains; cloned to `PollManager`/`PtyManager`.
     engine_tx: mpsc::Sender<CoreEvent>,
 }
@@ -171,6 +176,7 @@ impl GuiState {
                 FileVault::default_location().and_then(|path| FileVault::load(path).ok()),
             )),
             vault_declined: AtomicBool::new(false),
+            sync_key: Arc::new(Mutex::new(None)),
             engine_tx,
         }
     }
@@ -185,6 +191,21 @@ impl GuiState {
     /// check (§4.3). Same channel the pollers and PTY sessions use (§3.4).
     pub fn engine_sender(&self) -> mpsc::Sender<CoreEvent> {
         self.engine_tx.clone()
+    }
+
+    /// Record the session sync key entered this run (issue #99). Memory only — never
+    /// persisted anywhere; used solely by the opt-in background periodic sync and gone
+    /// when the process exits.
+    pub fn set_sync_key(&self, key: &str) {
+        *self.sync_key.lock().expect("sync-key lock poisoned") = Some(key.to_string());
+    }
+
+    /// Snapshot of this run's session sync key, if one was entered (issue #99).
+    pub fn sync_key_snapshot(&self) -> Option<String> {
+        self.sync_key
+            .lock()
+            .expect("sync-key lock poisoned")
+            .clone()
     }
 
     /// Snapshot the cached hosts as wire DTOs (secret fields dropped by the map).

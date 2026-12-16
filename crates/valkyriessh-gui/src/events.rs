@@ -301,3 +301,13 @@ pub struct HostKeyVerificationRequired {
 pub struct Error {
     pub message: String,
 }
+
+/// An opt-in background periodic sync round finished (issue #99). `pushed` lists
+/// the entry ids that were sealed and sent; `error` is set when the round could
+/// not run at all. Never carries secrets or the sync key — ids only.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundSyncDone {
+    pub pushed: Vec<String>,
+    pub error: Option<String>,
+}

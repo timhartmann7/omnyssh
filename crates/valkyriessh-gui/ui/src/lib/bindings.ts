@@ -994,9 +994,9 @@ async syncStatus() : Promise<Result<CloudSyncStatusDto, string>> {
  * [`CloudSyncConfig::sanitized`]. A WebDAV backend without a URL is rejected
  * before anything is written.
  */
-async syncConfigure(enabled: boolean, backend: string, url: string, username: string, syncEntries: string[]) : Promise<Result<CloudSyncStatusDto, string>> {
+async syncConfigure(enabled: boolean, backend: string, url: string, username: string, syncEntries: string[], backgroundSync: boolean, syncIntervalMins: number) : Promise<Result<CloudSyncStatusDto, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("sync_configure", { enabled, backend, url, username, syncEntries }) };
+    return { status: "ok", data: await TAURI_INVOKE("sync_configure", { enabled, backend, url, username, syncEntries, backgroundSync, syncIntervalMins }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1078,6 +1078,7 @@ async aiChat(message: string) : Promise<Result<AiChatDto, AiCommandError>> {
 
 
 export const events = __makeEvents__<{
+backgroundSyncDone: BackgroundSyncDone,
 error: Error,
 fileContentReadFailed: FileContentReadFailed,
 fileContentReady: FileContentReady,
@@ -1108,6 +1109,7 @@ transferProgress: TransferProgress,
 tunnelStatusChanged: TunnelStatusChanged,
 updateAvailable: UpdateAvailable
 }>({
+backgroundSyncDone: "background-sync-done",
 error: "error",
 fileContentReadFailed: "file-content-read-failed",
 fileContentReady: "file-content-ready",
@@ -1189,6 +1191,12 @@ export type AiErrorKindDto =
  */
 export type AiHealthDto = { enabled: boolean; endpointLoopback: boolean; privacyWarning: string | null; capabilities: AiCapabilitiesDto | null }
 /**
+ * An opt-in background periodic sync round finished (issue #99). `pushed` lists
+ * the entry ids that were sealed and sent; `error` is set when the round could
+ * not run at all. Never carries secrets or the sync key — ids only.
+ */
+export type BackgroundSyncDone = { pushed: string[]; error: string | null }
+/**
  * The current `[cloud-sync]` configuration for the settings screen. The sync key
  * is never part of this — it exists only as a per-call argument below.
  */
@@ -1215,7 +1223,17 @@ webdavPasswordAvailable: boolean;
  * `["hosts", "settings", "vault-refs"]`. Deselected entries stay local —
  * they are never sealed or pushed.
  */
-syncEntries: string[] }
+syncEntries: string[]; 
+/**
+ * Opt-in background periodic sync (issue #99): the timer's master switch.
+ * Dormant while `enabled` is false regardless of this value.
+ */
+backgroundSync: boolean; 
+/**
+ * Cadence of a background round in minutes, already clamped by
+ * [`CloudSyncConfig::sanitized`] — the UI never sees an out-of-range value.
+ */
+syncIntervalMins: number }
 export type CommandError = { message: string }
 /**
  * Confirmation preferences (issue 141), mirrors core `ConfirmationsConfig`. Outbound

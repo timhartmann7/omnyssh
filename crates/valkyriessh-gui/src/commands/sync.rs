@@ -1,17 +1,21 @@
 //! Cloud-sync IPC commands (#66, phase 3): status, configure, preview, apply and
-//! push over the core `user_sync` orchestration (design doc §4-§5). The session
-//! sync key is taken **per call** and passed straight through to the core — it is
-//! never stored in state, config, or any log line. Everything else here is thin:
-//! validate input, call the core, return a DTO or a plain-string error (the same
-//! discipline as `vault.rs`).
+//! push over the core `user_sync` orchestration (design doc §4-§5), plus the opt-in
+//! background periodic task (#99). The session sync key is taken **per call** and
+//! passed straight through to the core — never written to config, disk, or any log
+//! line. Since #99 the key entered for a preview/apply/push is also held in `GuiState`
+//! memory for the rest of the run (the vault precedent), strictly session-bounded, so
+//! background rounds can seal without asking again; it dies with the process.
+//! Everything else here is thin: validate input, call the core, return a DTO or a
+//! plain-string error (the same discipline as `vault.rs`).
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::state::GuiState;
 use valkyriessh_core::config::app_config::{
     load_app_config, save_cloud_sync_config, CloudSyncConfig,
 };
+use valkyriessh_core::event::CoreEvent;
 use valkyriessh_core::sync::{
     backend_from_config, load_manifest, staging_dir, Manifest, SyncBackend, SyncEngine,
 };
@@ -39,6 +43,12 @@ pub struct CloudSyncStatusDto {
     /// `["hosts", "settings", "vault-refs"]`. Deselected entries stay local —
     /// they are never sealed or pushed.
     pub sync_entries: Vec<String>,
+    /// Opt-in background periodic sync (issue #99): the timer's master switch.
+    /// Dormant while `enabled` is false regardless of this value.
+    pub background_sync: bool,
+    /// Cadence of a background round in minutes, already clamped by
+    /// [`CloudSyncConfig::sanitized`] — the UI never sees an out-of-range value.
+    pub sync_interval_mins: u64,
 }
 
 /// One planned import change for the preview list — rendered verbatim from the
@@ -84,6 +94,8 @@ fn status_from_config(config: &CloudSyncConfig) -> CloudSyncStatusDto {
         username: config.username.clone(),
         webdav_password_available: valkyriessh_core::sync::webdav_password_from_env().is_some(),
         sync_entries: config.sync_entries.clone(),
+        background_sync: config.background_sync,
+        sync_interval_mins: config.sync_interval_mins,
     }
 }
 
@@ -96,6 +108,108 @@ fn sync_engine() -> Result<(SyncEngine, Box<dyn SyncBackend>), String> {
         .ok_or_else(|| "cannot locate the cloud-sync staging directory".to_string())?;
     let backend = backend_from_config(&app.cloud_sync).map_err(|e| e.to_string())?;
     Ok((SyncEngine::new(staging), backend))
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in background periodic sync (issue #99)
+// ---------------------------------------------------------------------------
+
+/// How often the task wakes to re-read the config and check whether a round is due.
+/// The real cadence is `sync_interval_mins`; this only bounds how fast a config
+/// change or a freshly entered session key is noticed.
+const BG_TICK_SECS: u64 = 60;
+
+/// Spawned once at setup (`main.rs`). While the user has opted in
+/// (`background_sync = true` and cloud sync enabled), pushes this device's selected
+/// entries every `sync_interval_mins`, reporting through the same `CoreEvent` channel
+/// the pollers use — entry ids and an optional error only, never the key or blob
+/// contents (§1 invariant 2).
+///
+/// Deliberately simple semantics:
+/// - the config is re-read every tick, so toggling or retuning takes effect without
+///   a restart; disabling resets the due timer so re-arming syncs promptly;
+/// - **dormant and silent** until the session sync key was entered this run (via
+///   Preview/Push/Apply): there is nothing to seal with, and no error spam for users
+///   who never armed it. `last_round` stays unset so the first round fires within one
+///   tick of a key arriving;
+/// - the pull side stays interactive by design — preview→confirm is invariant 3, and
+///   background must never silently import or overwrite local state.
+pub async fn background_sync_loop(handle: tauri::AppHandle) {
+    let mut last_round: Option<std::time::Instant> = None;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(BG_TICK_SECS)).await;
+
+        // Re-read every tick: a hand-edited or stale config must not spin the timer.
+        let app = match load_app_config(None) {
+            Ok(app) => app,
+            Err(_) => continue, // unreadable config: stay quiet, try again next tick
+        };
+        let cs = &app.cloud_sync;
+        if !cs.enabled || !cs.background_sync {
+            last_round = None;
+            continue;
+        }
+        let interval_mins = cs.sync_interval_mins.clamp(
+            CloudSyncConfig::MIN_SYNC_INTERVAL_MINS,
+            CloudSyncConfig::MAX_SYNC_INTERVAL_MINS,
+        );
+        let due = match last_round {
+            None => true,
+            Some(t) => t.elapsed() >= std::time::Duration::from_secs(interval_mins * 60),
+        };
+        if !due {
+            continue;
+        }
+
+        // Dormant until the session key is entered this run — see the doc comment.
+        if handle.state::<GuiState>().sync_key_snapshot().is_none() {
+            continue;
+        }
+        last_round = Some(std::time::Instant::now());
+
+        let (pushed, error) = match run_background_round(&handle).await {
+            Ok(pushed) => (pushed, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
+        // The bridge forwards CoreEvent to the frontend as `background-sync-done`;
+        // a dropped receiver just means no UI is listening — nothing else to do.
+        let sender = handle.state::<GuiState>().engine_sender();
+        let _ = sender
+            .send(CoreEvent::BackgroundSyncDone { pushed, error })
+            .await;
+    }
+}
+
+/// One background round: seal and push this device's selected entries with the
+/// session key. Same bundle construction as `sync_push`, so a scheduled round pushes
+/// exactly what "Push this device" would have pushed.
+async fn run_background_round(handle: &tauri::AppHandle) -> Result<Vec<String>, String> {
+    let app = load_app_config(None).map_err(|e| e.to_string())?;
+    let key = handle
+        .state::<GuiState>()
+        .sync_key_snapshot()
+        .ok_or_else(|| "no session sync key entered this run".to_string())?;
+
+    // Gather state-backed inputs synchronously, then drop the state guard before any
+    // await so no lock is held across the network round.
+    let (hosts, references) = {
+        let state = handle.state::<GuiState>();
+        (state.host_records(), state.vault_reference_names())
+    };
+    let settings = SyncedSettings::from_config(&app);
+    let bundle = build_export_bundle(&hosts, Some(&settings), Some(&references))
+        .map_err(|e| format!("building the sync export bundle: {e}"))?;
+
+    let (engine, backend) = sync_engine()?;
+    push_selected(
+        &engine,
+        backend.as_ref(),
+        &key,
+        &app.cloud_sync.sync_entries,
+        &bundle,
+    )
+    .await
+    .map_err(|e| format!("background sync could not reach the backend: {e}"))
 }
 
 /// Current cloud-sync configuration. Safe to call at any time; never touches the
@@ -119,6 +233,8 @@ pub fn sync_configure(
     url: String,
     username: String,
     sync_entries: Vec<String>,
+    background_sync: bool,
+    sync_interval_mins: u64,
 ) -> Result<CloudSyncStatusDto, String> {
     match backend.as_str() {
         "local" | "webdav" => {}
@@ -141,6 +257,12 @@ pub fn sync_configure(
         // Selective per-entry sync (issue #98): the caller sends exactly the
         // ids it wants; `sanitized()` filters them down to the core allowlist.
         sync_entries,
+        // Background periodic sync (issue #99): the switch rides through as set;
+        // `sanitized()` clamps the cadence so a hand-edited config or a stray UI
+        // value can never spin the timer. Turning background sync on while cloud
+        // sync itself is off is allowed — it simply stays dormant until `enabled`.
+        background_sync,
+        sync_interval_mins,
     }
     .sanitized();
     save_cloud_sync_config(&next).map_err(|e| e.to_string())?;
@@ -152,7 +274,13 @@ pub fn sync_configure(
 /// session sync key decrypts the pulled blobs and is dropped when this returns.
 #[tauri::command]
 #[specta::specta]
-pub async fn sync_preview(master_key: String) -> Result<SyncPreviewDto, String> {
+pub async fn sync_preview(
+    master_key: String,
+    state: State<'_, GuiState>,
+) -> Result<SyncPreviewDto, String> {
+    // Issue #99: the entered key is held in session memory so the opt-in background
+    // task can seal rounds without asking again — never persisted (§1 invariant 2).
+    state.set_sync_key(&master_key);
     let (engine, backend) = sync_engine()?;
     // Issue #97: plan against the *merged* state — local staging plus whatever
     // the remote manifest mirror says other devices did. The fetch degrades to
@@ -195,7 +323,9 @@ pub async fn sync_preview(master_key: String) -> Result<SyncPreviewDto, String> 
 pub async fn sync_apply(
     master_key: String,
     confirm_conflicts: bool,
+    state: State<'_, GuiState>,
 ) -> Result<SyncImportReportDto, String> {
+    state.set_sync_key(&master_key); // session memory only (issue #99)
     let (engine, backend) = sync_engine()?;
     let payloads = pull_payloads(&engine, backend.as_ref(), &master_key)
         .await
@@ -232,6 +362,7 @@ pub async fn sync_push(
     master_key: String,
     state: State<'_, GuiState>,
 ) -> Result<Vec<String>, String> {
+    state.set_sync_key(&master_key); // session memory only (issue #99)
     let hosts = state.host_records();
     let app = load_app_config(None).map_err(|e| e.to_string())?;
     let settings = SyncedSettings::from_config(&app);

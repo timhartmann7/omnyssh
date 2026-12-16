@@ -5,6 +5,7 @@
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { events } from '#lib/bindings';
 import {
+  applyBackgroundSyncDone,
   applyError,
   applyFilePreview,
   applyHostStatusChanged,
@@ -59,6 +60,9 @@ export async function startEventBridge(): Promise<() => void> {
     offs.push(await events.keySetupFailed.listen((e) => applyKeySetupFailed(e.payload)));
     offs.push(await events.keySetupRollback.listen((e) => applyKeySetupRollback(e.payload)));
     offs.push(await events.updateAvailable.listen((e) => applyUpdateAvailable(e.payload)));
+    offs.push(
+      await events.backgroundSyncDone.listen((e) => applyBackgroundSyncDone(e.payload))
+    );
     offs.push(await events.keyPassphraseRequired.listen((e) => applyKeyPassphraseRequired(e.payload)));
     offs.push(await events.passwordRequired.listen((e) => applyPasswordRequired(e.payload)));
     offs.push(

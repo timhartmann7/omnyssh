@@ -424,6 +424,14 @@ pub struct CloudSyncConfig {
     /// that is what makes sync useful at all; `settings` and `vault-refs` are
     /// opt-out. An id outside the core allowlist here is ignored, never pushed.
     pub sync_entries: Vec<String>,
+    /// Opt-in background periodic sync (issue #99): master switch for the timer.
+    /// Off by default — nothing runs on a schedule until the user turns it on,
+    /// and even then only while cloud sync itself is enabled.
+    pub background_sync: bool,
+    /// Cadence of the background round in minutes, clamped by [`Self::sanitized`]
+    /// so a hand-edited config can neither spin nor run unbounded rounds. Only
+    /// meaningful when `background_sync` is true.
+    pub sync_interval_mins: u64,
 }
 
 impl CloudSyncConfig {
@@ -431,6 +439,10 @@ impl CloudSyncConfig {
     /// [`AiConfig`]).
     pub const MIN_TIMEOUT_SECS: u64 = 5;
     pub const MAX_TIMEOUT_SECS: u64 = 300;
+    /// Background-sync cadence bounds in minutes (issue #99): no faster than one
+    /// round every 5 minutes, no slower than once a week.
+    pub const MIN_SYNC_INTERVAL_MINS: u64 = 5;
+    pub const MAX_SYNC_INTERVAL_MINS: u64 = 10_080;
 
     /// A copy with `timeout_secs` clamped into the bounds above, so every
     /// backend built from this config carries a bounded request timeout.
@@ -456,6 +468,12 @@ impl CloudSyncConfig {
                 .timeout_secs
                 .clamp(Self::MIN_TIMEOUT_SECS, Self::MAX_TIMEOUT_SECS),
             sync_entries,
+            // Background periodic sync (issue #99): the switch stays as set, but a
+            // hand-edited cadence is clamped so no config can spin the timer.
+            background_sync: self.background_sync,
+            sync_interval_mins: self
+                .sync_interval_mins
+                .clamp(Self::MIN_SYNC_INTERVAL_MINS, Self::MAX_SYNC_INTERVAL_MINS),
         }
     }
 }
@@ -478,6 +496,11 @@ impl Default for CloudSyncConfig {
                 crate::user_sync::ENTRY_SETTINGS.to_string(),
                 crate::user_sync::ENTRY_VAULT_REFS.to_string(),
             ],
+            // Background periodic sync (issue #99) is opt-*in*: off by default,
+            // and even when on it only runs while `enabled` is true. Hourly is a
+            // sane cadence for a desktop that stays open.
+            background_sync: false,
+            sync_interval_mins: 60,
         }
     }
 }

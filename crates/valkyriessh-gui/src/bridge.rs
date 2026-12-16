@@ -143,6 +143,11 @@ pub async fn forward_core_events(
                 }
                 .emit(&app);
             }
+            // Background periodic sync (issue #99): ids and an optional error only —
+            // never the sync key, never blob contents.
+            CoreEvent::BackgroundSyncDone { pushed, error } => {
+                let _ = events::BackgroundSyncDone { pushed, error }.emit(&app);
+            }
             // Other variants are mapped as their producers start. `HostsLoaded`
             // is emitted directly by its command, SFTP results by the per-session
             // forwarder, and `PtyOutput` is superseded by the raw tap (§3.4/§3.6).

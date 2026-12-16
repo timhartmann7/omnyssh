@@ -195,6 +195,14 @@ export function applyError(message: string): void {
   lastError.set(message);
 }
 
+// A background periodic sync round finished (issue #99). Quiet on success — that is
+// the point of a background task; only failures surface, through the same banner.
+export function applyBackgroundSyncDone(
+  payload: { pushed: string[]; error: string | null }
+): void {
+  if (payload.error !== null) lastError.set(`Background sync failed: ${payload.error}`);
+}
+
 // An encrypted key the core could not use (tech-gui.md §4.3). Queued per key, so
 // the hosts sharing it wait on one dialog.
 export function applyKeyPassphraseRequired(payload: KeyPassphraseRequired): void {

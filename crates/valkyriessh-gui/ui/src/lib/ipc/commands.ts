@@ -710,8 +710,18 @@ export async function saveSyncConfig(
   url: string,
   username: string,
   syncEntries: string[],
+  backgroundSync: boolean,
+  syncIntervalMins: number,
 ): Promise<CloudSyncStatusDto> {
-  const res = await commands.syncConfigure(enabled, backend, url, username, syncEntries);
+  const res = await commands.syncConfigure(
+    enabled,
+    backend,
+    url,
+    username,
+    syncEntries,
+    backgroundSync,
+    syncIntervalMins
+  );
   if (res.status === "error") throw new Error(res.error);
   return res.data;
 }

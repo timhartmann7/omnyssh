@@ -1539,6 +1539,21 @@ impl App {
                     }
                 }
             }
+
+            CoreEvent::BackgroundSyncDone { pushed, error } => {
+                // Background sync is a GUI convenience feature; the TUI just logs
+                // successful rounds and surfaces failures so they aren't invisible.
+                match error {
+                    Some(msg) => {
+                        let short = msg.split(':').next().unwrap_or(&msg).trim();
+                        self.view.status_message = Some(format!("Background sync failed: {short}"));
+                        tracing::warn!(error = %msg, "background sync round failed");
+                    }
+                    None => {
+                        tracing::info!(pushed = pushed.len(), "background sync round done");
+                    }
+                }
+            }
         }
         Ok(())
     }

@@ -254,6 +254,18 @@ pub enum CoreEvent {
     UpdateAvailable(crate::update::UpdateInfo),
     /// A self-update finished — `Ok` on success, `Err` with a message on failure.
     UpdateInstalled(Result<(), String>),
+
+    // -----------------------------------------------------------------------
+    // Background cloud-sync events (issue #99)
+    // -----------------------------------------------------------------------
+    /// An opt-in background periodic sync round finished. `pushed` lists the entry
+    /// ids that were sealed and sent; `error` is set when the round could not run
+    /// at all (backend unreachable, wrong key material). Never carries secrets or
+    /// the sync key — digests and ids only.
+    BackgroundSyncDone {
+        pushed: Vec<String>,
+        error: Option<String>,
+    },
 }
 
 // ---------------------------------------------------------------------------

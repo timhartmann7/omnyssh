@@ -85,6 +85,9 @@
   let syncEntriesSettings = $state(true);
   let syncEntriesVaultRefs = $state(true);
   let syncKey = $state('');
+  // Opt-in background periodic sync (#99): master switch + cadence in minutes.
+  let bgSync = $state(false);
+  let bgIntervalMins = $state(60);
   let syncBusy = $state(false);
   let syncError = $state<string | null>(null);
   let syncNotice = $state<string | null>(null);
@@ -99,6 +102,8 @@
     syncEntriesHosts = status.syncEntries.includes('hosts');
     syncEntriesSettings = status.syncEntries.includes('settings');
     syncEntriesVaultRefs = status.syncEntries.includes('vault-refs');
+    bgSync = status.backgroundSync;
+    bgIntervalMins = status.syncIntervalMins;
   }
 
   /// The selected entry ids in stable allowlist order, for `sync_configure`.
@@ -129,7 +134,9 @@
           syncBackend,
           syncUrl.trim(),
           syncUsername.trim(),
-          selectedSyncEntries()
+          selectedSyncEntries(),
+          bgSync,
+          bgIntervalMins
         )
       );
       syncNotice = 'Cloud-sync settings saved.';
@@ -859,7 +866,8 @@ async function saveGeneral() {
 
     <!-- Cloud sync (#66 phase 3): opt-in [cloud-sync] config plus a session-keyed
          preview → confirm import flow. The sync key lives in this form field only
-         for the duration of a call — never stored (design doc §2). -->
+         for the duration of a call; with background sync armed (#99) the backend keeps it in
+         session memory only — never written to disk (design doc §2). -->
     <Surface class="p-5">
       <h2 class="mb-3 text-sm font-semibold">Cloud Sync</h2>
       {#if syncStatus === null}
@@ -980,6 +988,55 @@ async function saveGeneral() {
             </p>
           {/if}
 
+          <!-- Background periodic sync (#99): opt-in timer that pushes this device's
+               selected entries on a cadence. Requires cloud-sync itself to be enabled;
+               stays dormant until the session key has been entered once this run. -->
+          <div class="border-t border-default pt-4">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <p class="text-sm">Background periodic sync</p>
+                <p class="text-xs text-muted">
+                  Pushes this device's selected entries every N minutes. Imports always stay manual
+                  (preview → confirm). The session key must be entered once per run (Preview or
+                  Push) — it is held in memory only and never written to disk.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={bgSync}
+                aria-label="Background periodic sync"
+                disabled={syncBusy || !syncEnabled}
+                onclick={() => {
+                  bgSync = !bgSync;
+                  void saveSyncPrefs();
+                }}
+                class="relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {bgSync ? 'bg-accent' : 'bg-surface-inset'}"
+              >
+                <span class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {bgSync ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+              </button>
+            </div>
+            <div class="mt-3 flex items-center gap-2">
+              <label for="sync-interval" class="text-sm">Every</label>
+              <input
+                id="sync-interval"
+                type="number"
+                min={5}
+                max={10080}
+                step={5}
+                value={bgIntervalMins}
+                disabled={syncBusy || !syncEnabled || !bgSync}
+                onchange={(e) => {
+                  const n = parseInt(e.currentTarget.value, 10);
+                  if (Number.isFinite(n)) bgIntervalMins = Math.min(10_080, Math.max(5, n));
+                  void saveSyncPrefs();
+                }}
+                class="w-24 rounded-lg border border-default bg-surface px-3 py-2 text-sm disabled:opacity-50"
+              />
+              <span class="text-xs text-muted">minutes (5–10080)</span>
+            </div>
+          </div>
+
           <div class="space-y-3 border-t border-default pt-4">
             <div>
               <label for="sync-key" class="mb-1 block text-sm">Session sync key</label>
@@ -988,7 +1045,7 @@ async function saveGeneral() {
                 type="password"
                 autocomplete="off"
                 bind:value={syncKey}
-                placeholder="Entered per call — never stored"
+                placeholder="Entered per call — held in memory only"
                 class="w-full rounded-lg border border-default bg-surface px-3 py-2 text-sm"
               />
             </div>

@@ -40,6 +40,7 @@ vi.mock('#lib/bindings', () => {
       passwordRequired: channel('passwordRequired'),
       kbdChallengeRequired: channel('kbdChallengeRequired'),
       hostKeyVerificationRequired: channel('hostKeyVerificationRequired'),
+      backgroundSyncDone: channel('backgroundSyncDone'),
       error: channel('error')
     }
   };
@@ -98,6 +99,16 @@ describe('startEventBridge', () => {
     expect(get(snippetRun)?.entries[0]).toEqual({ hostName: 'web-1', pending: false, ok: true, output: 'done' });
     expect(get(lastError)).toBe('nope');
     expect(get(passphrasePrompt)).toEqual({ hostName: 'web-1', keyPath: '/k/id_ed25519' });
+  });
+
+  it('keeps background sync silent on success, surfaces failures as errors (#99)', async () => {
+    await startEventBridge();
+
+    listeners.backgroundSyncDone({ payload: { pushed: ['hosts', 'settings'], error: null } });
+    expect(get(lastError)).toBeNull();
+
+    listeners.backgroundSyncDone({ payload: { pushed: [], error: 'backend unreachable' } });
+    expect(get(lastError)).toContain('Background sync failed');
   });
 
   it('streams snippet-output lines into the live run and closes it on the result (#153)', async () => {

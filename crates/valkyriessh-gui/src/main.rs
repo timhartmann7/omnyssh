@@ -239,7 +239,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::PasswordRequired,
             events::KbdChallengeRequired,
             events::HostKeyVerificationRequired,
-            events::Error
+            events::Error,
+            events::BackgroundSyncDone
         ])
 }
 
@@ -489,6 +490,13 @@ fn main() {
                 engine_rx,
                 exit_tx,
             ));
+            // Opt-in background periodic sync (issue #99): one task re-reads the
+            // config every minute and pushes the selected entries on the user's
+            // cadence. Dormant and silent until opted in AND a session key was
+            // entered this run, so it cannot race the webview's listener
+            // registration (§3.4) — same reasoning as the pollers below.
+            tauri::async_runtime::spawn(commands::sync::background_sync_loop(handle.clone()));
+
             tauri::async_runtime::spawn(bridge::forward_terminal_output(handle, raw_rx, exit_rx));
 
             // The pollers and the startup update check are both started by the frontend's

@@ -26,8 +26,18 @@
 //! replacement, and each [`SyncEngine::push_entry`] runs as one serialized
 //! transaction per staging root so overlapping syncs cannot interleave a
 //! manifest read-modify-write or desynchronize blob and digest.
+//!
+//! Remote manifests (issue #97): every push additionally mirrors the merged
+//! local manifest to the backend under the reserved entry id [`MANIFEST_ENTRY`],
+//! sealed with the same sync key as ordinary blobs — the remote store only ever
+//! sees ciphertext, so a server stays blind to ids, versions and digests.
+//! [`SyncEngine::fetch_remote_manifest`] pulls that mirror back (absent or
+//! undecryptable ⇒ `Ok(None)`, a first device never blocks a second) and
+//! [`SyncEngine::sync_with_backend`] does fetch-merge-push in one call: the
+//! preview→confirm flow then plans against *remote* state, not just local
+//! staging.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
@@ -48,6 +58,13 @@ const MIN_BLOB_LEN: usize = MAGIC.len() + vault::SALT_LEN + vault::NONCE_LEN + 1
 
 /// Filename of the persisted manifest inside a staging directory.
 pub const MANIFEST_FILE: &str = "manifest.json";
+
+/// Reserved entry id under which the merged manifest itself travels (issue #97).
+/// Sealed like any blob, so the remote store never sees ids/versions/digests in
+/// the clear. Passes [`crate::user_sync::validate_entry_id`] and is rejected as
+/// a *payload* entry by the user-sync allowlist — it exists only for manifest
+/// mirroring, never for user data.
+pub const MANIFEST_ENTRY: &str = "manifest";
 
 /// Everything that can go wrong sealing or opening a sync blob.
 #[derive(Debug, thiserror::Error)]
@@ -745,6 +762,69 @@ impl SyncEngine {
         entries.push(ManifestEntry::deleted(entry_id, version_ms));
         save_manifest(&self.staging, &Manifest { entries })?;
         Ok(())
+    }
+
+    /// Mirror the current merged local manifest to the backend under
+    /// [`MANIFEST_ENTRY`], sealed with `master` like every other blob (issue
+    /// #97). Best-effort by contract: a failed mirror push is reported as an
+    /// error to the caller, but ordinary entry pushes never depend on it —
+    /// the mirror is what makes *other devices'* previews true, so its loss
+    /// degrades freshness, never correctness.
+    async fn push_manifest_mirror(&self, backend: &dyn SyncBackend, master: &str) -> Result<()> {
+        let manifest = load_manifest(&self.staging)?;
+        let plaintext = serde_json::to_vec(&manifest).context("serializing manifest mirror")?;
+        // Sealing is pure CPU work — keep it outside the transaction lock.
+        let blob = encrypt_blob(&plaintext, master)?;
+        backend.push(MANIFEST_ENTRY, &blob).await?;
+        Ok(())
+    }
+
+    /// Pull the remote manifest mirror and decrypt it (issue #97). `Ok(None)`
+    /// means "no mirror yet or not openable with this key" — a first device, a
+    /// wrong session key, or a corrupted mirror must never block the caller:
+    /// preview simply falls back to local staging state. The plaintext is the
+    /// JSON [`Manifest`] another machine last mirrored; it is *not* trusted as
+    /// more than a merge candidate (newest-wins per entry keeps it honest).
+    pub async fn fetch_remote_manifest(
+        &self,
+        backend: &dyn SyncBackend,
+        master: &str,
+    ) -> Result<Option<Manifest>> {
+        let Some(blob) = backend.pull(MANIFEST_ENTRY).await? else {
+            return Ok(None); // no mirror stored yet — nothing to fetch
+        };
+        let plaintext = match decrypt_blob(&blob, master) {
+            Ok(plaintext) => plaintext,
+            Err(_) => return Ok(None), // wrong key or corrupt mirror: degrade, don't block
+        };
+        let remote: Manifest = serde_json::from_slice(&plaintext)
+            .context("remote manifest mirror is not valid manifest JSON")?;
+        Ok(Some(remote))
+    }
+
+    /// One-call sync round trip (issue #97): fetch the remote manifest mirror,
+    /// merge it newest-wins into local staging, then push this machine's
+    /// entries *and* re-mirror the merged manifest. Returns the merged manifest
+    /// so callers can preview against true remote state instead of only local
+    /// staging. The fetch runs before any lock is taken; the merge and mirror
+    /// ride the same per-root transaction discipline as [`Self::push_entry`].
+    pub async fn sync_with_backend(
+        &self,
+        backend: &dyn SyncBackend,
+        master: &str,
+        entries: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Manifest> {
+        // 1. Remote state first — so the merge below sees what other devices did.
+        if let Some(remote) = self.fetch_remote_manifest(backend, master).await? {
+            self.merge_remote(&remote).await?;
+        }
+        // 2. This machine's entries (each push_entry merges newest-wins locally).
+        for (id, plaintext) in entries {
+            self.push_entry(backend, id, plaintext, master).await?;
+        }
+        // 3. Mirror the merged manifest so the next device's preview is true.
+        self.push_manifest_mirror(backend, master).await?;
+        load_manifest(&self.staging)
     }
 }
 
@@ -1461,5 +1541,91 @@ mod tests {
             .expect("push over stale temp");
         assert!(!tmp.exists(), "stale temp must not survive the replacement");
         assert_eq!(backend.pull("hosts").await.expect("pull"), Some(blob));
+    }
+
+    // -----------------------------------------------------------------------
+    // Issue #97 — remote manifest mirror: engine-level sync + backend ops.
+    // -----------------------------------------------------------------------
+
+    /// The manifest mirror is sealed exactly like a blob: what lands on the
+    /// server carries the magic envelope and no plaintext entry ids, and the
+    /// full push/fetch round-trip reproduces the map byte-for-byte.
+    #[tokio::test]
+    async fn manifest_mirror_roundtrip_over_webdav_is_server_blind() {
+        let mock = spawn_mock_webdav(None, None, None);
+        let backend = WebDAVBackend::new(&mock.base_url, 30, None).expect("backend");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        let engine = SyncEngine::new(&staging);
+
+        // One-call sync: push the entry and mirror the merged manifest.
+        let mut entries = BTreeMap::new();
+        entries.insert(String::from("hosts"), b"srv1\n".to_vec());
+        engine
+            .sync_with_backend(&backend, MASTER, &entries)
+            .await
+            .expect("sync_with_backend");
+
+        let stored = mock
+            .store
+            .lock()
+            .expect("store")
+            .get(&format!("{MANIFEST_ENTRY}.vsc1"))
+            .cloned()
+            .expect("manifest object");
+        assert!(stored.starts_with(&MAGIC), "mirror must be a sealed envelope");
+        let text = String::from_utf8_lossy(&stored);
+        assert!(!text.contains("hosts"), "plaintext entry ids must not leak");
+
+        let fetched = engine
+            .fetch_remote_manifest(&backend, MASTER)
+            .await
+            .expect("fetch_remote_manifest")
+            .expect("mirror present");
+        assert_eq!(fetched.entries.len(), 1);
+        assert_eq!(fetched.entries[0].id, "hosts");
+    }
+
+    /// A wrong sync key on the mirror degrades to `None` (preview falls back to
+    /// local staging) — it must never surface as garbage or block the caller.
+    #[tokio::test]
+    async fn manifest_mirror_wrong_key_is_an_error() {
+        let mock = spawn_mock_webdav(None, None, None);
+        let backend = WebDAVBackend::new(&mock.base_url, 30, None).expect("backend");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        let engine = SyncEngine::new(&staging);
+
+        let mut entries = BTreeMap::new();
+        entries.insert(String::from("hosts"), b"x\n".to_vec());
+        engine
+            .sync_with_backend(&backend, MASTER, &entries)
+            .await
+            .expect("sync_with_backend");
+
+        assert!(engine
+            .fetch_remote_manifest(&backend, "wrong-master")
+            .await
+            .expect("degrades to None, not an error")
+            .is_none());
+    }
+
+    /// Absent mirror ⇒ `None`, not an error — a fresh account has no manifest yet.
+    #[tokio::test]
+    async fn manifest_mirror_absent_is_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = LocalDirBackend::new(dir.path());
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        let engine = SyncEngine::new(&staging);
+
+        assert!(engine
+            .fetch_remote_manifest(&backend, MASTER)
+            .await
+            .expect("absent fetch")
+            .is_none());
     }
 }

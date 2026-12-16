@@ -575,6 +575,18 @@ mod tests {
             .await
             .expect_err("must reject");
         assert!(err.to_string().contains("not allowlisted"));
+
+        // The reserved manifest mirror id (issue #97) is engine-internal: it may
+        // never travel as a *payload* entry through the user surface.
+        let mut payloads = BTreeMap::new();
+        payloads.insert(
+            crate::sync::MANIFEST_ENTRY.to_string(),
+            b"{}".to_vec(),
+        );
+        let err = push_allowlisted(&engine, &backend, "session-key", &payloads)
+            .await
+            .expect_err("manifest id must not be a payload entry");
+        assert!(err.to_string().contains("not allowlisted"));
     }
 
     #[test]

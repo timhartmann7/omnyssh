@@ -14,8 +14,22 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # ── Gate before any macOS build or publish (issue #123) ─────────────────────
+  #
+  # This workflow used to publish on every version-tag push with no prerequisite
+  # checks, so a tag the main release workflow rejects (or a failing GUI/frontend
+  # test) could still attach macOS assets. It now runs the full CI gate set first;
+  # build and publish share one job, so both wait for it. A workflow_dispatch stays
+  # a dry run: every step above the tag-only attach condition still executes.
+  checks:
+    name: Release gate checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   build-macos:
     name: Build & Publish macOS (arm64 + x86_64)
+    needs: checks
     runs-on: macos-latest
     permissions:
       contents: write

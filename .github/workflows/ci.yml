@@ -5,6 +5,10 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # Invoked by the release workflows as their shared gate set (issue #123), so a
+  # tag cannot publish platform assets unless the same bars a pull request must
+  # clear all pass. Never triggers on its own.
+  workflow_call:
   schedule:
     - cron: '23 6 * * 1' # Weekly advisory refresh, even when dependencies do not change.
 

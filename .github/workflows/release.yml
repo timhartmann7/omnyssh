@@ -48,6 +48,19 @@ jobs:
           [ "$version" = "${GITHUB_REF_NAME#v}" ] ||
             { echo "tag ${GITHUB_REF_NAME} does not match version $version"; exit 1; }
 
+  # ── 1b. Full CI gate set (issue #123) ──────────────────────────────────────
+  #
+  # The lightweight job above only covers workspace Rust checks and the tag/version
+  # guard. This calls the full CI workflow — GUI crate clippy/tests, frontend unit +
+  # end-to-end suite, dependency audits, hygiene guard, TUI build independence — so
+  # publishing waits on exactly the bars a pull request has to clear. The publish job
+  # below needs it, so assets only attach after every gate passes.
+  full-ci:
+    name: Full CI gates (GUI, e2e, audits)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   # ── 2. Build release binaries ──────────────────────────────────────────────
   #
   # The four platforms are built in parallel and independently.
@@ -366,7 +379,7 @@ jobs:
   # smaller release — better to fail the tag and re-run it.
   publish:
     name: Publish GitHub Release
-    needs: [build, bundle-gui]
+    needs: [build, bundle-gui, full-ci]
     # Only ever publish on a tag push — a manual dry run builds everything but
     # skips this job. `needs` already skips it when either build job failed.
     if: startsWith(github.ref, 'refs/tags/')

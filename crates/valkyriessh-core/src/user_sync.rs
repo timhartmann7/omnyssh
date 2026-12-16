@@ -177,6 +177,37 @@ pub async fn push_allowlisted(
     Ok(payloads.keys().cloned().collect())
 }
 
+/// Push only the entries this machine selected for sync (issue #98). `selected`
+/// is the sanitized [`crate::config::app_config::CloudSyncConfig::sync_entries`]
+/// list; ids in `payloads` that are not selected are skipped *before* any blob
+/// is sealed or sent — an unselected entry never leaves the machine, and its
+/// manifest entry stays untouched (other devices keep their copy). Ids outside
+/// the core allowlist are still rejected outright: selection narrows the
+/// allowlist, it never widens it.
+pub async fn push_selected(
+    engine: &SyncEngine,
+    backend: &dyn crate::sync::SyncBackend,
+    master_key: &str,
+    selected: &[String],
+    payloads: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<String>> {
+    let mut pushed = Vec::new();
+    for (id, plaintext) in payloads {
+        anyhow::ensure!(
+            allowed_entry_ids().contains(&id.as_str()),
+            "sync entry {id:?} is not allowlisted — refusing to push"
+        );
+        if !selected.iter().any(|s| s == id) {
+            continue; // deselected on this machine: stays local, nothing sealed
+        }
+        engine
+            .push_entry(backend, id, plaintext, master_key)
+            .await?;
+        pushed.push(id.clone());
+    }
+    Ok(pushed)
+}
+
 // ---------------------------------------------------------------------------
 // Session-key handling (invariant 2)
 // ---------------------------------------------------------------------------
@@ -642,6 +673,63 @@ mod tests {
             .expect("fetch mirror")
             .expect("mirror present");
         assert!(mirror.entries.iter().any(|entry| entry.id == ENTRY_HOSTS));
+    }
+
+    /// Selective per-entry sync (issue #98): a deselected entry is skipped
+    /// before sealing — nothing about it reaches the backend or the manifest —
+    /// while selected entries push exactly as before. An unselected id that is
+    /// also *not* allowlisted still errors: selection narrows, never widens.
+    #[tokio::test]
+    async fn push_selected_skips_deselected_entries() {
+        let dir = std::env::temp_dir().join(format!("vsk-push-selected-{}", std::process::id()));
+        let staging = dir.join("staging");
+        let backend_root = dir.join("backend");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let engine = SyncEngine::new(&staging);
+        let backend = crate::sync::LocalDirBackend::new(&backend_root);
+
+        let mut payloads = BTreeMap::new();
+        payloads.insert(ENTRY_HOSTS.to_string(), b"hosts v1".to_vec());
+        payloads.insert(ENTRY_SETTINGS.to_string(), b"settings v1".to_vec());
+        payloads.insert(ENTRY_VAULT_REFS.to_string(), b"refs v1".to_vec());
+
+        // Only hosts is selected: settings and vault-refs stay local.
+        let selected = vec![ENTRY_HOSTS.to_string()];
+        let pushed = push_selected(&engine, &backend, "session-key", &selected, &payloads)
+            .await
+            .expect("push succeeds");
+        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+
+        // The backend holds exactly the hosts blob — no settings/refs blob was sealed.
+        let stored: Vec<String> = std::fs::read_dir(&backend_root)
+            .expect("backend readable")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            stored.iter().any(|f| f.contains(ENTRY_HOSTS)),
+            "hosts blob missing: {stored:?}"
+        );
+        assert!(
+            !stored.iter().any(|f| f.contains(ENTRY_SETTINGS)),
+            "settings must not sync when deselected: {stored:?}"
+        );
+        assert!(
+            !stored.iter().any(|f| f.contains(ENTRY_VAULT_REFS)),
+            "vault-refs must not sync when deselected: {stored:?}"
+        );
+
+        // The manifest records only the pushed entry.
+        let manifest = crate::sync::load_manifest(&staging).expect("manifest loads");
+        let ids: Vec<&str> = manifest.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec![ENTRY_HOSTS]);
+
+        // Selection never widens the allowlist.
+        let mut bad = BTreeMap::new();
+        bad.insert(String::from("secrets"), vec![0u8; 4]);
+        let err = push_selected(&engine, &backend, "session-key", &selected, &bad)
+            .await
+            .expect_err("non-allowlisted id must still be rejected");
+        assert!(err.to_string().contains("not allowlisted"));
     }
 
     #[test]

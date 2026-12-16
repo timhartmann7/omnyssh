@@ -16,7 +16,7 @@ use valkyriessh_core::sync::{
     backend_from_config, load_manifest, staging_dir, Manifest, SyncBackend, SyncEngine,
 };
 use valkyriessh_core::user_sync::{
-    apply_import, build_export_bundle, plan_import, pull_payloads, push_allowlisted, ImportAction,
+    apply_import, build_export_bundle, plan_import, pull_payloads, push_selected, ImportAction,
     ImportPaths, SyncedSettings,
 };
 
@@ -35,6 +35,10 @@ pub struct CloudSyncStatusDto {
     /// Whether `VALKYRIESSH_WEBDAV_PASSWORD` is set in this process — a username
     /// without it makes every WebDAV call fail with an actionable message.
     pub webdav_password_available: bool,
+    /// Which allowlisted entry ids this machine syncs (issue #98): a subset of
+    /// `["hosts", "settings", "vault-refs"]`. Deselected entries stay local —
+    /// they are never sealed or pushed.
+    pub sync_entries: Vec<String>,
 }
 
 /// One planned import change for the preview list — rendered verbatim from the
@@ -79,6 +83,7 @@ fn status_from_config(config: &CloudSyncConfig) -> CloudSyncStatusDto {
         url: config.url.clone(),
         username: config.username.clone(),
         webdav_password_available: valkyriessh_core::sync::webdav_password_from_env().is_some(),
+        sync_entries: config.sync_entries.clone(),
     }
 }
 
@@ -113,6 +118,7 @@ pub fn sync_configure(
     backend: String,
     url: String,
     username: String,
+    sync_entries: Vec<String>,
 ) -> Result<CloudSyncStatusDto, String> {
     match backend.as_str() {
         "local" | "webdav" => {}
@@ -132,6 +138,9 @@ pub fn sync_configure(
         url: url.trim().to_string(),
         username: username.trim().to_string(),
         timeout_secs: app.cloud_sync.timeout_secs,
+        // Selective per-entry sync (issue #98): the caller sends exactly the
+        // ids it wants; `sanitized()` filters them down to the core allowlist.
+        sync_entries,
     }
     .sanitized();
     save_cloud_sync_config(&next).map_err(|e| e.to_string())?;
@@ -226,13 +235,22 @@ pub async fn sync_push(
     let hosts = state.host_records();
     let app = load_app_config(None).map_err(|e| e.to_string())?;
     let settings = SyncedSettings::from_config(&app);
-    let refs = state.vault_reference_names(&hosts);
+    // Issue #98: vault refs come from the enumeration API (names only), and the
+    // push honors this machine's selective per-entry config — a deselected entry
+    // is never sealed or sent.
+    let refs = state.vault_reference_names();
     let bundle =
         build_export_bundle(&hosts, Some(&settings), Some(&refs)).map_err(|e| e.to_string())?;
     let (engine, backend) = sync_engine()?;
-    push_allowlisted(&engine, backend.as_ref(), &master_key, &bundle)
-        .await
-        .map_err(|e| e.to_string())
+    push_selected(
+        &engine,
+        backend.as_ref(),
+        &master_key,
+        &app.cloud_sync.sync_entries,
+        &bundle,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

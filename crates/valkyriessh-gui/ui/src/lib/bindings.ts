@@ -994,9 +994,9 @@ async syncStatus() : Promise<Result<CloudSyncStatusDto, string>> {
  * [`CloudSyncConfig::sanitized`]. A WebDAV backend without a URL is rejected
  * before anything is written.
  */
-async syncConfigure(enabled: boolean, backend: string, url: string, username: string) : Promise<Result<CloudSyncStatusDto, string>> {
+async syncConfigure(enabled: boolean, backend: string, url: string, username: string, syncEntries: string[]) : Promise<Result<CloudSyncStatusDto, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("sync_configure", { enabled, backend, url, username }) };
+    return { status: "ok", data: await TAURI_INVOKE("sync_configure", { enabled, backend, url, username, syncEntries }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1209,7 +1209,13 @@ username: string;
  * Whether `VALKYRIESSH_WEBDAV_PASSWORD` is set in this process — a username
  * without it makes every WebDAV call fail with an actionable message.
  */
-webdavPasswordAvailable: boolean }
+webdavPasswordAvailable: boolean; 
+/**
+ * Which allowlisted entry ids this machine syncs (issue #98): a subset of
+ * `["hosts", "settings", "vault-refs"]`. Deselected entries stay local —
+ * they are never sealed or pushed.
+ */
+syncEntries: string[] }
 export type CommandError = { message: string }
 /**
  * Confirmation preferences (issue 141), mirrors core `ConfirmationsConfig`. Outbound

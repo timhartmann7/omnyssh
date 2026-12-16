@@ -12,7 +12,7 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use valkyriessh_core::config::vault::{FileVault, SecretStore};
 use valkyriessh_core::event::{CoreEvent, SessionId, TransferId};
-use valkyriessh_core::ssh::client::{Host, HostSource};
+use valkyriessh_core::ssh::client::Host;
 use valkyriessh_core::ssh::pool::PollManager;
 use valkyriessh_core::ssh::pty::PtyManager;
 use valkyriessh_core::ssh::sftp::{SftpCommand, SftpManager};
@@ -280,16 +280,15 @@ impl GuiState {
 
     /// Names of hosts that have a secret in this session's *unlocked* vault —
     /// reference information only (design doc §1): the secrets themselves never
-    /// leave this method. A locked or unavailable vault yields an empty list.
-    pub fn vault_reference_names(&self, hosts: &[Host]) -> Vec<String> {
+    /// leave this method. Issue #98: backed by the vault enumeration API
+    /// (`SecretStore::enumerate`) instead of a per-host lookup loop — one
+    /// decrypt pass over the blob, and the answer no longer depends on which
+    /// host records happen to be loaded. A locked or unavailable vault yields
+    /// an empty list.
+    pub fn vault_reference_names(&self) -> Vec<String> {
         let slot = self.vault.lock().expect("vault lock poisoned");
         match slot.as_ref() {
-            Some(vault) if vault.is_unlocked() => hosts
-                .iter()
-                .filter(|h| h.source == HostSource::Manual)
-                .filter(|h| vault.lookup(&h.name).ok().flatten().is_some())
-                .map(|h| h.name.clone())
-                .collect(),
+            Some(vault) if vault.is_unlocked() => vault.enumerate().unwrap_or_default(),
             _ => Vec::new(),
         }
     }

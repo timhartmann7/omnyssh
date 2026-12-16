@@ -70,6 +70,11 @@ pub trait SecretStore: Send + Sync {
     fn store(&mut self, host: &str, secret: &str) -> Result<(), VaultError>;
     /// Drop the secret for `host`; returns whether one existed.
     fn remove(&mut self, host: &str) -> Result<bool, VaultError>;
+    /// Host names that have a secret stored — **names only, never secrets**
+    /// (issue #98: the vault enumeration API cloud-sync's `vault-refs` rides on).
+    /// Locked/uninitialized stores surface [`VaultError::Locked`] /
+    /// [`VaultError::Uninitialized`] like every other operation.
+    fn enumerate(&self) -> Result<Vec<String>, VaultError>;
 }
 
 /// In-memory vault — the mock used by tests and by callers that deliberately
@@ -97,6 +102,10 @@ impl SecretStore for MemoryStore {
 
     fn remove(&mut self, host: &str) -> Result<bool, VaultError> {
         Ok(self.map.remove(host).is_some())
+    }
+
+    fn enumerate(&self) -> Result<Vec<String>, VaultError> {
+        Ok(self.map.keys().cloned().collect())
     }
 }
 
@@ -230,6 +239,12 @@ impl SecretStore for FileVault {
             self.write_map(&map)?;
         }
         Ok(existed)
+    }
+
+    fn enumerate(&self) -> Result<Vec<String>, VaultError> {
+        // Decrypt the whole map (it is a password list by design) and keep the
+        // keys only — secrets never leave this method.
+        Ok(self.unlocked_map()?.keys().cloned().collect())
     }
 }
 

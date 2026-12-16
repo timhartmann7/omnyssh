@@ -528,6 +528,9 @@ mod tests {
         fn remove(&mut self, _host: &str) -> Result<bool, VaultError> {
             Err(VaultError::Locked)
         }
+        fn enumerate(&self) -> Result<Vec<String>, VaultError> {
+            Err(VaultError::Locked)
+        }
     }
 
     #[test]

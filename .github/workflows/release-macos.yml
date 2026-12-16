@@ -26,6 +26,12 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
+    with:
+      # build-macos below builds and tests on real macOS hardware, so the gate's
+      # own macos-latest leg is redundant — and under runner saturation a queued
+      # macOS leg gets cancelled and kills the whole release before the build ever
+      # starts (#155). The gate must not demand a second macOS runner.
+      skip_macos: true
 
   build-macos:
     name: Build & Publish macOS (arm64 + x86_64)

@@ -9,6 +9,14 @@ on:
   # tag cannot publish platform assets unless the same bars a pull request must
   # clear all pass. Never triggers on its own.
   workflow_call:
+    inputs:
+      skip_macos:
+        description: >-
+          Exclude the macos-latest leg from Build & Test. Callers that build and
+          test on real macOS hardware anyway (Release (macOS)) set this so the
+          gate does not demand a second queued macOS runner (#155).
+        type: boolean
+        default: false
   schedule:
     - cron: '23 6 * * 1' # Weekly advisory refresh, even when dependencies do not change.
 
@@ -130,7 +138,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Computed so the Release (macOS) gate can drop its redundant macOS leg:
+        # that release's build job already builds and tests on macos-latest, so a
+        # second queued macOS runner is only an extra capacity failure point (#155).
+        os: ${{ fromJson(inputs.skip_macos && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
 
     steps:
       - name: Checkout

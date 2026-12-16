@@ -152,13 +152,17 @@ impl OpenAiCompatibleProvider {
         if config.model.trim().is_empty() {
             return Err(AiError::NotConfigured);
         }
+        validate_endpoint_url(&config.endpoint_url)
+            .map_err(|reason| AiError::Transport(format!("invalid endpoint URL: {reason}")))?;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(config.timeout_secs))
+            // Do not forward prompts or diagnostics to an unconfigured redirect target.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AiError::Transport(format!("failed to build HTTP client: {e}")))?;
         Ok(Self {
             client,
-            endpoint_url: config.endpoint_url.trim_end_matches('/').to_string(),
+            endpoint_url: config.endpoint_url.trim().trim_end_matches('/').to_string(),
             model: config.model.clone(),
             timeout_secs: config.timeout_secs,
             max_output_tokens: config.max_output_tokens,
@@ -251,9 +255,8 @@ pub fn provider_for(config: &AiConfig) -> Result<Box<dyn AiProvider>, AiError> {
 // ---------------------------------------------------------------------------
 
 /// Whether an endpoint URL points at this machine (loopback / `localhost`), so the
-/// UI can flag remote endpoints. Deliberately conservative string parsing — no URL
-/// crate dependency; anything it cannot confidently call loopback is treated as
-/// remote (fail-safe direction).
+/// UI can flag remote endpoints. Deliberately conservative URL parsing; anything it
+/// cannot confidently call loopback is treated as remote (fail-safe direction).
 pub fn endpoint_is_loopback(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
         return false;
@@ -276,17 +279,60 @@ pub fn endpoint_is_loopback(url: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Validate a configured assistant endpoint before it can be saved or contacted.
+///
+/// Plain HTTP is permitted only for this machine's loopback interface. Remote
+/// endpoints must use HTTPS, and URLs may not embed credentials or query/fragment
+/// values that could persist tokens in the ordinary config file.
+pub fn validate_endpoint_url(url: &str) -> Result<(), &'static str> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "must be a valid absolute URL")?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("must use HTTP or HTTPS");
+    }
+    if parsed.host().is_none() {
+        return Err("must include a hostname or IP address");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("must not contain a username or password");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("must not contain query parameters or a fragment");
+    }
+    if parsed.scheme() == "http" && !endpoint_is_loopback(url) {
+        return Err(
+            "remote endpoints must use HTTPS; HTTP is allowed only for localhost or a loopback IP",
+        );
+    }
+    Ok(())
+}
+
+/// Remove any URL userinfo before displaying a configured endpoint. Invalid URLs
+/// are represented generically so malformed values cannot leak credentials.
+fn endpoint_for_display(url: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(url.trim()) else {
+        return "[invalid endpoint]".to_string();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.to_string()
+}
+
 /// The privacy warning the UI layer shows for a non-loopback endpoint: prompts (and
 /// anything redacted diagnostics riding along) would leave the machine. `None` when
 /// the configured endpoint is loopback-only — the default.
 pub fn privacy_warning(config: &AiConfig) -> Option<String> {
+    if let Err(reason) = validate_endpoint_url(&config.endpoint_url) {
+        return Some(format!(
+            "AI endpoint is invalid or insecure ({reason}); it will not be contacted."
+        ));
+    }
     if endpoint_is_loopback(&config.endpoint_url) {
         return None;
     }
     Some(format!(
         "Endpoint {} is not loopback: prompts and any diagnostics sent to it leave this \
 machine. Enable the assistant only for an endpoint you trust.",
-        config.endpoint_url
+        endpoint_for_display(&config.endpoint_url)
     ))
 }
 
@@ -720,6 +766,31 @@ api-key=key-value"#,
     }
 
     #[test]
+    fn endpoint_validation_requires_https_for_remote_and_rejects_embedded_secrets() {
+        assert!(validate_endpoint_url("http://127.0.0.1:8080/v1").is_ok());
+        assert!(validate_endpoint_url("http://localhost:11434/v1").is_ok());
+        assert!(validate_endpoint_url("http://[::1]:8080/v1").is_ok());
+        assert!(validate_endpoint_url("https://example.com/v1").is_ok());
+        assert!(validate_endpoint_url("http://10.0.0.5:8080/v1").is_err());
+        assert!(validate_endpoint_url("http://example.com/v1").is_err());
+        assert!(validate_endpoint_url("https://user:pass@example.com/v1").is_err());
+        assert!(validate_endpoint_url("https://example.com/v1?api_key=secret").is_err());
+        assert!(validate_endpoint_url("ftp://example.com/v1").is_err());
+    }
+
+    #[test]
+    fn privacy_warning_never_echoes_endpoint_userinfo() {
+        let config = AiConfig {
+            endpoint_url: "https://user:secret@example.com/v1".to_string(),
+            ..AiConfig::default()
+        };
+        let warning = privacy_warning(&config).expect("invalid endpoint must warn");
+        assert!(warning.contains("invalid or insecure"));
+        assert!(!warning.contains("secret"));
+        assert!(!warning.contains("user:"));
+    }
+
+    #[test]
     fn privacy_warning_flags_remote_endpoints_only() {
         let local = AiConfig::default();
         assert!(privacy_warning(&local).is_none());
@@ -752,6 +823,57 @@ api-key=key-value"#,
             provider.chat("sys", "user").await.unwrap_err(),
             AiError::Disabled
         );
+    }
+
+    #[tokio::test]
+    async fn openai_provider_does_not_follow_endpoint_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock endpoint");
+        let address = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept request");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("send redirect");
+        });
+
+        let config = AiConfig {
+            enabled: true,
+            endpoint_url: format!("http://{address}/v1"),
+            model: "llama3".to_string(),
+            ..AiConfig::default()
+        };
+        let provider = OpenAiCompatibleProvider::new(&config).expect("loopback provider");
+        let err = provider
+            .health()
+            .await
+            .expect_err("redirect responses must not be followed");
+        assert!(
+            err.to_string().contains("HTTP 302"),
+            "expected the redirect response itself, got {err}"
+        );
+        server.await.expect("mock server task");
+    }
+
+    #[test]
+    fn openai_provider_rejects_insecure_persisted_endpoint_configs() {
+        let config = AiConfig {
+            enabled: true,
+            endpoint_url: "http://example.com/v1".to_string(),
+            model: "llama3".to_string(),
+            ..AiConfig::default()
+        };
+        let err = OpenAiCompatibleProvider::new(&config)
+            .expect_err("hand-edited remote HTTP endpoint must be rejected");
+        assert!(matches!(err, AiError::Transport(_)));
     }
 
     #[test]

@@ -194,31 +194,33 @@ pub async fn push_selected(
     selected: &[String],
     payloads: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<String>> {
-    let mut pushed = Vec::new();
+    let mut recorded = BTreeMap::new();
     for (id, plaintext) in payloads {
         anyhow::ensure!(
             allowed_entry_ids().contains(&id.as_str()),
             "sync entry {id:?} is not allowlisted — refusing to push"
         );
-        if !selected.iter().any(|s| s == id) {
-            continue; // deselected on this machine: stays local, nothing sealed
+        if selected.iter().any(|s| s == id) {
+            // Narrow the allowlist before sealing or sending anything.
+            recorded.insert(id.clone(), plaintext.clone());
         }
-        engine
-            .push_entry(backend, id, plaintext, master_key)
-            .await?;
-        pushed.push(id.clone());
     }
-    // Issue 106: seal a restore point of exactly what went remote (deselected
-    // entries never left this machine, so they are not part of the generation).
-    if !pushed.is_empty() {
-        let recorded: BTreeMap<String, Vec<u8>> = payloads
-            .iter()
-            .filter(|(id, _)| pushed.iter().any(|p| p == id.as_str()))
-            .map(|(id, payload)| (id.clone(), payload.clone()))
-            .collect();
-        crate::sync_history::record_after_push(engine, master_key, &recorded)?;
+
+    if recorded.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(pushed)
+
+    // Use the shared fetch → merge → push → conditional-mirror round trip.
+    // Calling push_entry directly updates only this machine's local manifest;
+    // it leaves the encrypted remote mirror stale for every other device.
+    engine
+        .sync_with_backend(backend, master_key, &recorded)
+        .await?;
+
+    // Issue 106: seal a restore point of exactly what went remote. Deselecting
+    // an entry keeps it out of both the backend and this local history snapshot.
+    crate::sync_history::record_after_push(engine, master_key, &recorded)?;
+    Ok(recorded.keys().cloned().collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -747,6 +749,16 @@ mod tests {
         let manifest = crate::sync::load_manifest(&staging).expect("manifest loads");
         let ids: Vec<&str> = manifest.entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec![ENTRY_HOSTS]);
+
+        // Selective pushes must also update the encrypted remote manifest
+        // mirror, otherwise another device's preview remains stale.
+        let mirror = engine
+            .fetch_remote_manifest(&backend, "session-key")
+            .await
+            .expect("fetch remote mirror")
+            .expect("selective push must publish remote mirror");
+        let mirrored_ids: Vec<&str> = mirror.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(mirrored_ids, vec![ENTRY_HOSTS]);
 
         // Selection never widens the allowlist.
         let mut bad = BTreeMap::new();

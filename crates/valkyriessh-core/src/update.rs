@@ -54,9 +54,9 @@ impl InstallMethod {
         let p = path.to_string_lossy();
         if p.contains("/nix/store/") {
             // Nix store paths are `<pname>-<version>` prefixed: the GUI package's
-            // pname is `valkyruessh-gui`, the TUI's plain `valkyriessh` — the two
+            // pname is `valkyriessh-gui`, the TUI's plain `valkyriessh` — the two
             // need different `nix profile upgrade` names.
-            if p.contains("valkyruessh-gui") {
+            if p.contains("valkyriessh-gui") {
                 Self::NixGui
             } else {
                 Self::Nix
@@ -350,7 +350,7 @@ mod tests {
                 InstallMethod::Nix,
             ),
             (
-                "/nix/store/abc-valkyruessh-gui-2.6.2/bin/valkyriessh",
+                "/nix/store/abc-valkyriessh-gui-2.6.2/bin/valkyriessh",
                 InstallMethod::NixGui,
             ),
             ("/usr/local/bin/valkyriessh", InstallMethod::Manual),

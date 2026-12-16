@@ -80,6 +80,54 @@ differs), but its published Android findings de-risk our spike directly:
 dependency stack; the remaining unknowns shrink to build ergonomics and our own UI port. The spike's
 keystore gate can be implemented as the Voltius pattern rather than invented.
 
+### 3.2 Phase-1 gate: Android cross-compile CI (shipped)
+
+Issue #96 is a **staged feasibility gate**; phase 1 shipped as `.github/workflows/android.yml`
+(job `android-cross-compile`, runs on every push/PR to main). The companion example
+`crates/valkyriessh-core/examples/mobile_spike.rs` was ported from the spike branch so the CI job
+compiles and links it too.
+
+**What the job proves (and only this):** `valkyriessh-core` — including russh+ring, rustls and
+argon2 C parts — compiles **and links** for `aarch64-linux-android` (arm64-v8a) on a pinned NDK,
+with the spike example building against public API. It is a compile/link proof, not device proof.
+
+**Reproducible setup (exact steps, mirrored by the workflow):**
+
+```sh
+rustup target add aarch64-linux-android
+# NDK r26 via Google's own sdkmanager (no third-party actions):
+yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.1.10909125"
+export ANDROID_NDK="$ANDROID_HOME/ndk/26.1.10909125"
+BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android24-clang"
+export CC_aarch64_linux_android="$BIN/aarch64-linux-android24-clang"
+export CXX_aarch64_linux_android="$BIN/aarch64-linux-android24-clang"
+export AR_aarch64_linux_android="$BIN/llvm-ar"
+cargo build -p valkyriessh-core --target aarch64-linux-android
+cargo build -p valkyriessh-core --target aarch64-linux-android --example mobile_spike
+```
+
+(If the runner/cached SDK already has NDK 26.1.10909125, the `sdkmanager` call is an idempotent
+no-op.)
+
+**Local verification (2026-12-16, gate host):** both commands above
+completed with zero errors against NDK r26 at a cached SDK path (`~/.cache/android-sdk/ndk/26.1.10909125`),
+and `cargo check -p valkyriessh-core --example mobile_spike` passed on the host target as well
+(the example is plain portable Rust; CI's `--all-targets` clippy builds it on every platform).
+
+**REMAINING phases per owner acceptance — the gate stays PARTIAL:**
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Android cross-compile CI + reproducible setup | **shipped (this PR)** |
+| 2 | Secure keystore adapter (device keys in platform secure storage) | open |
+| 3 | JNI / runtime boundary design | open |
+| 4 | Physical-device proof (real Keystore key, on-device run) | open |
+| 5 | Scope decision (A1 vs A2, or park umbrella) | open |
+
+The spike's `session` mode uses a local identity file as a stand-in — no real Keystore key; that
+caveat stays until phases 2–4 land. Issue #96 remains OPEN.
+
 ## 4. Security invariants (inherited from cloud-sync.md §2, non-negotiable)
 
 - Vault **master password never syncs**; vault **secrets never sync** — only

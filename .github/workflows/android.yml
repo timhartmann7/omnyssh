@@ -1,0 +1,57 @@
+name: Android cross-compile gate
+
+# Phase-1 gate for issue #96 (mobile companion feasibility, umbrella #67):
+# every PR must prove `valkyriessh-core` still cross-compiles and links for
+# aarch64-linux-android with a pinned, reproducible NDK toolchain. This is a
+# COMPILE+LINK gate only — no device proof; see docs/design/mobile-companion.md
+# §3.2 for what remains (phases 2-5).
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  android-cross-compile:
+    name: Android cross-compile (aarch64-linux-android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install Android NDK (pinned, reproducible)
+        # ubuntu-latest ships cmdline-tools; the NDK may already be preinstalled
+        # at this version, in which case sdkmanager is an idempotent no-op. No
+        # third-party actions — just the pinned Google toolchain.
+        run: |
+          yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.1.10909125"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+
+      - name: Point cargo at the NDK toolchain
+        # api level 24 clang wrappers; matches the documented local setup in
+        # docs/design/mobile-companion.md §3.2 exactly.
+        run: |
+          BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
+
+      - name: Build valkyriessh-core for aarch64-linux-android
+        # Debug build of the full core (russh+ring, rustls, argon2) — proves
+        # compile + link of the C parts for arm64-v8a.
+        run: cargo build -p valkyriessh-core --target aarch64-linux-android
+
+      - name: Build mobile spike example for aarch64-linux-android
+        run: cargo build -p valkyriessh-core --target aarch64-linux-android --example mobile_spike

@@ -69,8 +69,30 @@ describe('AI provider-control command wrappers (issue 107)', () => {
     invoke.mockReset();
   });
 
+  it('getAiHealth returns the snapshot unchanged, including the #148 re-seed fields', async () => {
+    const snapshot = {
+      enabled: true,
+      endpointLoopback: true,
+      privacyWarning: null,
+      capabilities: { chat: true, timeoutSecs: 30, maxOutputTokens: 2048 },
+      endpointDisplay: 'http://127.0.0.1:8080/v1',
+      model: 'llama3'
+    };
+    // The generated binding wraps the resolved invoke value itself; mock the raw payload.
+    invoke.mockResolvedValue(snapshot);
+    const { getAiHealth } = await fresh();
+    await expect(getAiHealth()).resolves.toEqual(snapshot);
+  });
+
   it('saveAiProviderSettings maps to ai_save_config with camelCase arguments', async () => {
-    invoke.mockResolvedValue({ enabled: false, endpointLoopback: true, privacyWarning: null, capabilities: null });
+    invoke.mockResolvedValue({
+      enabled: false,
+      endpointLoopback: true,
+      privacyWarning: null,
+      capabilities: null,
+      endpointDisplay: 'http://127.0.0.1:8080/v1',
+      model: ''
+    });
     const { saveAiProviderSettings } = await fresh();
     await saveAiProviderSettings(false, 'http://127.0.0.1:8080/v1', '', 30, 2048);
     expect(invoke).toHaveBeenCalledWith('ai_save_config', {

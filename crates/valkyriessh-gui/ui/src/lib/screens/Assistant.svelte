@@ -13,6 +13,10 @@
   // is configured — deterministic built-in help (`ai_diagnostics`) replaces the bare
   // error. The surface is keyless: there is no credential field anywhere in this
   // panel, by design.
+  // Issue 148 keeps that panel reopenable once the assistant is usable: the header's
+  // settings button reopens the same form, seeded from `ai_health`'s display endpoint
+  // and model; saving goes through the same `ai_save_config` path, which folds the new
+  // health snapshot into the store and re-runs the usability check.
   import { onMount } from 'svelte';
   import type { AiConnectionTestDto, AiErrorKindDto } from '#lib/bindings';
   import { Button, Chip, Icon } from '#lib/theme';
@@ -41,6 +45,10 @@
   let apiKeyConfigured = $state(false);
   let apiKeySaved = $state(false);
   let apiKeyError: string | null = $state(null);
+
+  // Issue 148: whether the settings panel was reopened over a usable assistant via
+  // the header's gear button. Stays false in the default disabled/unconfigured posture.
+  let settingsOpen = $state(false);
   let testing = $state(false);
   let testResult: AiConnectionTestDto | null = $state(null);
   let testError: string | null = $state(null);
@@ -172,6 +180,35 @@
       apiKeyError = e instanceof Error ? e.message : String(e);
     }
   }
+
+  /** Reopen the settings panel over a usable assistant (issue 148), seeded from `ai_health`:
+   * the credential-stripped display endpoint and the configured model. Timeout/token
+   * bounds come from the capabilities snapshot, which exists whenever usable. */
+  function openSettings(): void {
+    const h = $assistant.health;
+    if (h === null) return;
+    settingsEnabled = h.enabled;
+    settingsEndpoint = h.endpointDisplay;
+    settingsModel = h.model;
+    if (h.capabilities !== null) {
+      settingsTimeoutSecs = h.capabilities.timeoutSecs;
+      settingsMaxTokens = h.capabilities.maxOutputTokens;
+    }
+    saved = false;
+    saveError = null;
+    testResult = null;
+    testError = null;
+    settingsOpen = true;
+  }
+
+  /** Gear-button toggle: reopen seeded from health, or dismiss the reopened panel. */
+  function toggleSettings(): void {
+    if (settingsOpen) {
+      settingsOpen = false;
+    } else {
+      openSettings();
+    }
+  }
 </script>
 
 <section class="flex h-full flex-col px-6 pb-6 pt-3">
@@ -197,6 +234,17 @@
           Clear
         </Button>
       {/if}
+      {#if usable}
+        <button
+          type="button"
+          class="grid h-9 w-9 place-items-center rounded-full text-muted transition hover:bg-surface-inset hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          title={settingsOpen ? 'Close provider settings' : 'Edit provider settings'}
+          aria-label={settingsOpen ? 'Close provider settings' : 'Edit provider settings'}
+          onclick={() => toggleSettings()}
+        >
+          <Icon name="settings" />
+        </button>
+      {/if}
       <button
         type="button"
         class="grid h-9 w-9 place-items-center rounded-full text-muted transition hover:bg-surface-inset hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -220,7 +268,7 @@
   {/if}
 
   <!-- Clearly-disabled state while `[ai]` is off or unconfigured (default posture). -->
-  {#if !usable}
+  {#if !usable || settingsOpen}
     {#if $assistant.health === null || !$assistant.health.enabled}
       <div role="status" class="mb-3 rounded-lg border border-default bg-surface-inset px-4 py-2.5 text-sm text-muted">
         {disabledReason()}
@@ -253,8 +301,9 @@
     {/if}
 
     <!-- Provider settings panel (issue 107, API key issue 149): visible while the assistant
-         is disabled or unconfigured. The optional key goes to its own secure store —
-         this panel never receives, pre-fills, or displays a stored value. -->
+         is disabled or unconfigured, and reopenable over a live one via the header gear
+         (issue 148). The optional key goes to its own secure store — this panel never
+         receives, pre-fills, or displays a stored value. -->
     <div class="mb-3 rounded-lg border border-default bg-surface p-4">
       <p class="text-sm font-medium">Provider settings</p>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
@@ -327,6 +376,9 @@
           Save key
         </Button>
         <Button variant="secondary" disabled={!apiKeyConfigured} onclick={() => void clearApiKey()}>Clear key</Button>
+        {#if settingsOpen && usable}
+          <Button variant="ghost" onclick={() => (settingsOpen = false)}>Close</Button>
+        {/if}
         {#if saved}
           <span class="text-sm text-muted" role="status">Settings saved.</span>
         {/if}

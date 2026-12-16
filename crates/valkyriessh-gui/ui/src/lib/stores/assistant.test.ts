@@ -30,6 +30,9 @@ function health(overrides: Partial<AiHealthDto> = {}): AiHealthDto {
     endpointLoopback: true,
     privacyWarning: null,
     capabilities: { chat: true, timeoutSecs: 60, maxOutputTokens: 1024 },
+    // Issue #148 re-seed fields ride along on every health snapshot.
+    endpointDisplay: 'http://127.0.0.1:8080/v1',
+    model: 'llama3',
     ...overrides
   };
 }
@@ -204,6 +207,16 @@ describe('issue 107 provider controls — diagnostics and settings', () => {
     getAiDiagnostics.mockRejectedValue(new Error('checks unavailable'));
     await assistant.refreshDiagnostics();
     expect(get(assistant).diagnosticsError).toBe('checks unavailable');
+  });
+
+  it('the health snapshot exposes the re-seed fields for the reopened panel (#148)', async () => {
+    const { assistant } = await fresh();
+    getAiHealth.mockResolvedValue(
+      health({ endpointDisplay: 'http://127.0.0.1:9090/v1', model: 'mistral' })
+    );
+    await assistant.refreshHealth();
+    expect(get(assistant).health?.endpointDisplay).toBe('http://127.0.0.1:9090/v1');
+    expect(get(assistant).health?.model).toBe('mistral');
   });
 
   it('saveProviderSettings persists through the wrapper and folds the health snapshot in', async () => {

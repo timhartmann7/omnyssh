@@ -330,7 +330,10 @@ pub fn validate_endpoint_url(url: &str) -> Result<(), &'static str> {
 
 /// Remove any URL userinfo before displaying a configured endpoint. Invalid URLs
 /// are represented generically so malformed values cannot leak credentials.
-fn endpoint_for_display(url: &str) -> String {
+/// Public for the GUI layer (issue #148): `ai_health` seeds the reopenable provider
+/// settings panel with this, so a hand-edited config carrying userinfo can never echo
+/// credentials back into the UI.
+pub fn endpoint_for_display(url: &str) -> String {
     let Ok(mut parsed) = reqwest::Url::parse(url.trim()) else {
         return "[invalid endpoint]".to_string();
     };
@@ -859,6 +862,18 @@ api-key=key-value"#,
         assert!(!endpoint_is_loopback("https://example.com/v1"));
         assert!(!endpoint_is_loopback("http://10.0.0.5:8080/v1"));
         assert!(!endpoint_is_loopback(""));
+    }
+
+    /// (issue #148) The display form strips userinfo before anything renders it, so a
+    /// hand-edited config carrying credentials can never echo them into the GUI.
+    #[test]
+    fn endpoint_display_strips_userinfo_and_never_leaks_credentials() {
+        assert_eq!(
+            endpoint_for_display("https://user:pass@example.com/v1"),
+            "https://example.com/v1"
+        );
+        // A malformed value is represented generically — it can neither leak nor crash.
+        assert_eq!(endpoint_for_display("not a url"), "[invalid endpoint]");
     }
 
     #[test]

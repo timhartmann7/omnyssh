@@ -1406,7 +1406,17 @@ export type AiErrorKindDto =
  * endpoint, and (only when enabled *and* configured) the provider capabilities.
  * Deterministic — no network call happens here.
  */
-export type AiHealthDto = { enabled: boolean; endpointLoopback: boolean; privacyWarning: string | null; capabilities: AiCapabilitiesDto | null }
+export type AiHealthDto = { enabled: boolean; endpointLoopback: boolean; privacyWarning: string | null; capabilities: AiCapabilitiesDto | null; 
+/**
+ * Credential-free display form of the configured endpoint (issue #148): seeds the
+ * reopenable provider settings panel; userinfo is stripped, so a hand-edited config
+ * carrying credentials can never echo them back into the GUI.
+ */
+endpointDisplay: string; 
+/**
+ * Configured model (`""` when unset) — seeds the same reopenable panel (#148).
+ */
+model: string }
 /**
  * Result of one approved apply (`ai_apply_approved`, issue 107). One setting per
  * call — batch application does not exist on this surface. `saved` confirms the

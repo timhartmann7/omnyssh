@@ -920,6 +920,12 @@ pub struct AiHealthDto {
     pub endpoint_loopback: bool,
     pub privacy_warning: Option<String>,
     pub capabilities: Option<AiCapabilitiesDto>,
+    /// Credential-free display form of the configured endpoint (issue #148): seeds the
+    /// reopenable provider settings panel; userinfo is stripped, so a hand-edited config
+    /// carrying credentials can never echo them back into the GUI.
+    pub endpoint_display: String,
+    /// Configured model (`""` when unset) — seeds the same reopenable panel (#148).
+    pub model: String,
 }
 
 /// One assistant reply from `ai_chat` (#17, Phase-2a).

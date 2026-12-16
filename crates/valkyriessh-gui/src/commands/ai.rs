@@ -16,8 +16,8 @@ use valkyriessh_core::ai::proposals::{
     check_reply, current_display, section_for, set_field, validate_proposal, ProposalSection,
 };
 use valkyriessh_core::ai::{
-    collect_diagnostics, endpoint_is_loopback, privacy_warning, provider_for, redact,
-    CHAT_SYSTEM_PROMPT,
+    collect_diagnostics, endpoint_for_display, endpoint_is_loopback, privacy_warning, provider_for,
+    redact, CHAT_SYSTEM_PROMPT,
 };
 use valkyriessh_core::config::app_config::{
     load_app_config, save_ai_config as core_save_ai_config, save_confirmations_config,
@@ -45,6 +45,10 @@ pub fn health_dto(config: &AiConfig) -> AiHealthDto {
             timeout_secs: sanitized.timeout_secs,
             max_output_tokens: sanitized.max_output_tokens,
         }),
+        // Issue #148: the settings panel can be reopened over a live assistant and seeds
+        // itself from these; the endpoint is credential-stripped for display.
+        endpoint_display: endpoint_for_display(&config.endpoint_url),
+        model: config.model.clone(),
     }
 }
 

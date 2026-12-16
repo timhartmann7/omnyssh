@@ -132,9 +132,23 @@ jobs:
           if [ -f /etc/apt/apt-mirrors.txt ]; then
             echo 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt > /dev/null
           fi
-          printf 'Acquire::Retries "2";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\n' \
+          printf 'Acquire::Retries "2";\nAcquire::By-Hash "yes";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\n' \
             | sudo tee /etc/apt/apt.conf.d/99-valkyriessh-ci-timeouts > /dev/null
-          sudo apt-get update
+          # Ubuntu archive metadata can be briefly out of sync during mirror
+          # publication. Retry from a clean package-index cache instead of
+          # failing an otherwise healthy cross-compile release.
+          for attempt in 1 2 3; do
+            if sudo apt-get update; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::apt-get update failed after $attempt attempts"
+              exit 1
+            fi
+            echo "apt metadata fetch failed (attempt $attempt); clearing indexes and retrying"
+            sudo rm -rf /var/lib/apt/lists/*
+            sleep 10
+          done
           sudo apt-get install -y gcc-aarch64-linux-gnu
 
       # Build the release binary (optimized, stripped)

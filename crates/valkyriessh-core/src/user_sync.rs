@@ -361,7 +361,19 @@ pub fn plan_import(
     let mut plan = SyncPlan::default();
     for id in allowed_entry_ids().iter() {
         let entry_id = *id;
-        // Tombstones win over payloads: a deleted entry has no live blob to apply.
+        // Vault references are informational only: they never map to a local
+        // file, even when a remote manifest contains a tombstone for them.
+        // Handle them before tombstones so they can never resolve to config.toml.
+        if entry_id == ENTRY_VAULT_REFS {
+            if payloads.contains_key(entry_id) {
+                plan.changes.push(PlannedChange {
+                    entry_id: entry_id.to_string(),
+                    action: ImportAction::ReferenceOnly,
+                });
+            }
+            continue;
+        }
+        // Tombstones win over payloads for entries that have a local file.
         if manifest
             .entries
             .iter()
@@ -376,13 +388,6 @@ pub fn plan_import(
         let Some(payload) = payloads.get(entry_id) else {
             continue; // nothing synced for this id — leave local state alone
         };
-        if entry_id == ENTRY_VAULT_REFS {
-            plan.changes.push(PlannedChange {
-                entry_id: entry_id.to_string(),
-                action: ImportAction::ReferenceOnly,
-            });
-            continue;
-        }
         let target = local_target(entry_id, paths);
         let local = std::fs::read(&target).ok();
         let action = match local {
@@ -520,6 +525,13 @@ pub async fn pull_payloads(
 /// Record a deletion so other devices see it: tombstone under the engine's
 /// transaction lock, then drop the local copy (design doc §5, phase 3).
 pub async fn delete_entry(engine: &SyncEngine, paths: &ImportPaths, entry_id: &str) -> Result<()> {
+    // Only entries backed by local files can be deleted here. In particular,
+    // vault-refs is informational and must never fall through local_target's
+    // config.toml fallback.
+    anyhow::ensure!(
+        entry_id == ENTRY_HOSTS || entry_id == ENTRY_SETTINGS,
+        "sync entry {entry_id:?} has no deletable local file"
+    );
     engine.push_tombstone(entry_id).await?;
     let target = local_target(entry_id, paths);
     if target.exists() {
@@ -823,6 +835,55 @@ mod tests {
             std::env::temp_dir().join(format!("vsk-user-sync-tombstone-{}", std::process::id())),
         )
         .ok();
+    }
+
+    #[test]
+    fn vault_reference_tombstone_never_deletes_local_config() {
+        let paths = temp_paths("vault-refs-tombstone");
+        let original_config = b"[ui]\ntheme = \"dark\"\n".to_vec();
+        std::fs::write(&paths.config_toml, &original_config).expect("seed config");
+        let manifest = Manifest {
+            entries: vec![crate::sync::ManifestEntry::deleted(
+                ENTRY_VAULT_REFS,
+                1_700_000_000_000,
+            )],
+        };
+
+        let plan = plan_import(&manifest, &BTreeMap::new(), &paths);
+        assert!(plan
+            .changes
+            .iter()
+            .all(|change| change.entry_id != ENTRY_VAULT_REFS));
+        apply_import(&plan, &BTreeMap::new(), &paths, false).expect("apply");
+
+        assert_eq!(
+            std::fs::read(&paths.config_toml).expect("config must survive"),
+            original_config
+        );
+        std::fs::remove_dir_all(std::env::temp_dir().join(format!(
+            "vsk-user-sync-vault-refs-tombstone-{}",
+            std::process::id()
+        )))
+        .ok();
+    }
+
+    #[tokio::test]
+    async fn delete_entry_rejects_vault_refs_without_touching_config() {
+        let paths = temp_paths("delete-vault-refs");
+        let original_config = b"[ui]\ntheme = \"dark\"\n".to_vec();
+        std::fs::write(&paths.config_toml, &original_config).expect("seed config");
+        let staging = paths.config_toml.parent().unwrap().join("staging");
+        let engine = SyncEngine::new(staging);
+
+        let err = delete_entry(&engine, &paths, ENTRY_VAULT_REFS)
+            .await
+            .expect_err("vault-refs has no local file to delete");
+        assert!(err.to_string().contains("no deletable local file"));
+        assert_eq!(
+            std::fs::read(&paths.config_toml).expect("config must survive"),
+            original_config
+        );
+        std::fs::remove_dir_all(paths.config_toml.parent().unwrap()).ok();
     }
 
     #[test]

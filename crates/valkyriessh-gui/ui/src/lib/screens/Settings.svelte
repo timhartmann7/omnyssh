@@ -80,6 +80,10 @@
   let syncBackend = $state('local');
   let syncUrl = $state('');
   let syncUsername = $state('');
+  // Selective per-entry sync (#98): which allowlisted entries this machine pushes.
+  let syncEntriesHosts = $state(true);
+  let syncEntriesSettings = $state(true);
+  let syncEntriesVaultRefs = $state(true);
   let syncKey = $state('');
   let syncBusy = $state(false);
   let syncError = $state<string | null>(null);
@@ -92,7 +96,27 @@
     syncBackend = status.backend;
     syncUrl = status.url;
     syncUsername = status.username;
+    syncEntriesHosts = status.syncEntries.includes('hosts');
+    syncEntriesSettings = status.syncEntries.includes('settings');
+    syncEntriesVaultRefs = status.syncEntries.includes('vault-refs');
   }
+
+  /// The selected entry ids in stable allowlist order, for `sync_configure`.
+  function selectedSyncEntries(): string[] {
+    const ids: string[] = [];
+    if (syncEntriesHosts) ids.push('hosts');
+    if (syncEntriesSettings) ids.push('settings');
+    if (syncEntriesVaultRefs) ids.push('vault-refs');
+    return ids;
+  }
+
+  // Entry definitions for the selective-sync toggles (#98). Plain const so it can be
+  // referenced from the markup without {@const} placement rules.
+  const entryToggles = [
+    { id: 'hosts', label: 'Hosts', hint: 'The host list (no secrets ever).', get on() { return syncEntriesHosts; } },
+    { id: 'settings', label: 'Settings subset', hint: 'UI preferences and confirmation prompts.', get on() { return syncEntriesSettings; } },
+    { id: 'vault-refs', label: 'Vault references', hint: 'Host names that have a stored secret — names only.', get on() { return syncEntriesVaultRefs; } },
+  ];
 
   async function saveSyncPrefs(): Promise<void> {
     syncBusy = true;
@@ -100,7 +124,13 @@
     syncNotice = null;
     try {
       applySyncStatus(
-        await saveSyncConfig(syncEnabled, syncBackend, syncUrl.trim(), syncUsername.trim())
+        await saveSyncConfig(
+          syncEnabled,
+          syncBackend,
+          syncUrl.trim(),
+          syncUsername.trim(),
+          selectedSyncEntries()
+        )
       );
       syncNotice = 'Cloud-sync settings saved.';
     } catch (e) {
@@ -863,6 +893,44 @@ async function saveGeneral() {
                   : 'left-0.5'}"
               ></span>
             </button>
+          </div>
+
+          <!-- Selective per-entry sync (#98): which allowlisted entries this machine
+               pushes. Deselected entries stay local — never sealed, never sent. -->
+          <div class="border-t border-default pt-4">
+            <p class="mb-2 text-sm">Sync these entries</p>
+            <div class="space-y-2">
+              {#each entryToggles as entry (entry.id)}
+                <div class="flex items-center justify-between gap-4">
+                  <div>
+                    <p class="text-sm">{entry.label}</p>
+                    <p class="text-xs text-muted">{entry.hint}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={entry.on}
+                    aria-label={`Sync ${entry.label}`}
+                    disabled={syncBusy || !syncEnabled}
+                    onclick={() => {
+                      if (entry.id === 'hosts') syncEntriesHosts = !syncEntriesHosts;
+                      else if (entry.id === 'settings') syncEntriesSettings = !syncEntriesSettings;
+                      else syncEntriesVaultRefs = !syncEntriesVaultRefs;
+                      void saveSyncPrefs();
+                    }}
+                    class="relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus {entry.on
+                      ? 'bg-accent'
+                      : 'bg-surface-inset'}"
+                  >
+                    <span
+                      class="absolute top-0.5 h-5 w-5 rounded-full bg-surface shadow-soft transition-[left] {entry.on
+                        ? 'left-[1.375rem]'
+                        : 'left-0.5'}"
+                    ></span>
+                  </button>
+                </div>
+              {/each}
+            </div>
           </div>
 
           <div class="grid gap-3 border-t border-default pt-4 sm:grid-cols-2">

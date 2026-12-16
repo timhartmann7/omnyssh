@@ -419,6 +419,11 @@ pub struct CloudSyncConfig {
     /// Per-request wall-clock bound (seconds), clamped by [`Self::sanitized`]
     /// so a hand-edited config can neither hang nor run unbounded requests.
     pub timeout_secs: u64,
+    /// Selective per-entry sync (issue #98): which allowlisted entry ids this
+    /// machine *pushes*. `hosts` staying on means the host list always rides —
+    /// that is what makes sync useful at all; `settings` and `vault-refs` are
+    /// opt-out. An id outside the core allowlist here is ignored, never pushed.
+    pub sync_entries: Vec<String>,
 }
 
 impl CloudSyncConfig {
@@ -429,7 +434,19 @@ impl CloudSyncConfig {
 
     /// A copy with `timeout_secs` clamped into the bounds above, so every
     /// backend built from this config carries a bounded request timeout.
+    /// `sync_entries` is filtered to the core allowlist with duplicates and
+    /// empties removed, so a hand-edited config can never smuggle an id past
+    /// [`crate::user_sync::push_allowlisted`].
     pub fn sanitized(&self) -> Self {
+        let mut sync_entries: Vec<String> = self
+            .sync_entries
+            .iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .filter(|id| crate::user_sync::allowed_entry_ids().contains(&id.as_str()))
+            .collect();
+        sync_entries.sort();
+        sync_entries.dedup();
         Self {
             enabled: self.enabled,
             backend: self.backend.clone(),
@@ -438,6 +455,7 @@ impl CloudSyncConfig {
             timeout_secs: self
                 .timeout_secs
                 .clamp(Self::MIN_TIMEOUT_SECS, Self::MAX_TIMEOUT_SECS),
+            sync_entries,
         }
     }
 }
@@ -453,6 +471,13 @@ impl Default for CloudSyncConfig {
             url: String::new(),
             username: String::new(),
             timeout_secs: 30,
+            // Every allowlisted entry syncs by default (issue #98): selective
+            // sync is opt-*out* — the historical behaviour stays the default.
+            sync_entries: vec![
+                crate::user_sync::ENTRY_HOSTS.to_string(),
+                crate::user_sync::ENTRY_SETTINGS.to_string(),
+                crate::user_sync::ENTRY_VAULT_REFS.to_string(),
+            ],
         }
     }
 }
@@ -960,6 +985,48 @@ mod tests {
         assert_eq!(
             huge.sanitized().timeout_secs,
             CloudSyncConfig::MAX_TIMEOUT_SECS
+        );
+    }
+
+    /// Selective per-entry sync (issue #98): every allowlisted entry syncs by
+    /// default, so existing behaviour is unchanged for anyone who never touches
+    /// the new field.
+    #[test]
+    fn cloud_sync_defaults_to_all_entries() {
+        let cfg = CloudSyncConfig::default();
+        assert_eq!(
+            cfg.sync_entries,
+            vec![
+                crate::user_sync::ENTRY_HOSTS.to_string(),
+                crate::user_sync::ENTRY_SETTINGS.to_string(),
+                crate::user_sync::ENTRY_VAULT_REFS.to_string(),
+            ]
+        );
+    }
+
+    /// `sanitized()` filters `sync_entries` down to the core allowlist: an id
+    /// that is not one of the three may never survive into a push, duplicates
+    /// collapse, and surrounding whitespace is trimmed. A hand-edited config
+    /// cannot smuggle `secrets` or `*` past [`crate::user_sync::push_allowlisted`].
+    #[test]
+    fn sync_entries_are_filtered_to_the_allowlist() {
+        let cfg = CloudSyncConfig {
+            sync_entries: vec![
+                String::from(" settings "),
+                String::from("secrets"),
+                String::from("*"),
+                String::from("settings"),
+                String::from(""),
+                String::from(crate::user_sync::ENTRY_HOSTS),
+            ],
+            ..CloudSyncConfig::default()
+        };
+        assert_eq!(
+            cfg.sanitized().sync_entries,
+            vec![
+                crate::user_sync::ENTRY_HOSTS.to_string(),
+                crate::user_sync::ENTRY_SETTINGS.to_string(),
+            ]
         );
     }
 

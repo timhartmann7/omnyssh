@@ -703,14 +703,15 @@ export async function loadSyncStatus(): Promise<CloudSyncStatusDto> {
   return res.data;
 }
 
-/** Persist the cloud-sync preferences (enable toggle, backend, URL, username). */
+/** Persist the cloud-sync preferences (enable toggle, backend, URL, username, selected entries). */
 export async function saveSyncConfig(
   enabled: boolean,
   backend: string,
   url: string,
   username: string,
+  syncEntries: string[],
 ): Promise<CloudSyncStatusDto> {
-  const res = await commands.syncConfigure(enabled, backend, url, username);
+  const res = await commands.syncConfigure(enabled, backend, url, username, syncEntries);
   if (res.status === "error") throw new Error(res.error);
   return res.data;
 }

@@ -34,7 +34,10 @@ pub enum InstallMethod {
     Manual,
     Homebrew,
     Cargo,
+    /// Nix profile install of the TUI package (`valkyriessh`, root flake).
     Nix,
+    /// Nix profile install of the GUI package (`valkyruessh-gui`, `packaging/` flake).
+    NixGui,
 }
 
 impl InstallMethod {
@@ -50,7 +53,14 @@ impl InstallMethod {
     fn from_path(path: &Path) -> Self {
         let p = path.to_string_lossy();
         if p.contains("/nix/store/") {
-            Self::Nix
+            // Nix store paths are `<pname>-<version>` prefixed: the GUI package's
+            // pname is `valkyruessh-gui`, the TUI's plain `valkyriessh` — the two
+            // need different `nix profile upgrade` names.
+            if p.contains("valkyruessh-gui") {
+                Self::NixGui
+            } else {
+                Self::Nix
+            }
         } else if p.contains("/Cellar/") || p.contains("/homebrew/") {
             Self::Homebrew
         } else if p.contains("/.cargo/") {
@@ -61,13 +71,20 @@ impl InstallMethod {
     }
 
     /// Command the user runs to upgrade through this install method.
-    /// `None` means the app is able to perform the update itself.
+    /// `None` means no package-manager command is offered: for [`InstallMethod::Manual`]
+    /// that is because the app can self-update, otherwise (Homebrew) there is simply no
+    /// supported upgrade path and the UI falls back to showing the release page.
     pub fn upgrade_command(self) -> Option<&'static str> {
         match self {
             Self::Manual => None,
-            Self::Homebrew => Some("brew upgrade omnyssh"),
+            // No formula or cask is published for ValkyrieSSH or omnyssh on
+            // formulae.brew.sh (both 404), so any `brew upgrade` name we could
+            // print would fail. Return None and let the UI show the release URL
+            // until a formula actually exists (#103).
+            Self::Homebrew => None,
             Self::Cargo => Some("cargo install valkyriessh --force"),
-            Self::Nix => Some("nix profile upgrade omnyssh"),
+            Self::Nix => Some("nix profile upgrade valkyriessh"),
+            Self::NixGui => Some("nix profile upgrade valkyruessh-gui"),
         }
     }
 }
@@ -322,6 +339,10 @@ mod tests {
                 "/nix/store/abc-valkyriessh-2.4.1/bin/valkyriessh",
                 InstallMethod::Nix,
             ),
+            (
+                "/nix/store/abc-valkyruessh-gui-2.6.2/bin/valkyriessh",
+                InstallMethod::NixGui,
+            ),
             ("/usr/local/bin/valkyriessh", InstallMethod::Manual),
             ("/home/u/bin/valkyriessh", InstallMethod::Manual),
         ];
@@ -337,9 +358,29 @@ mod tests {
     #[test]
     fn upgrade_command_only_for_package_managers() {
         assert!(InstallMethod::Manual.upgrade_command().is_none());
-        assert!(InstallMethod::Homebrew.upgrade_command().is_some());
+        // No published Homebrew formula/cask exists for either name (#103):
+        // no command must be offered, the UI falls back to the release page.
+        assert!(InstallMethod::Homebrew.upgrade_command().is_none());
         assert!(InstallMethod::Cargo.upgrade_command().is_some());
         assert!(InstallMethod::Nix.upgrade_command().is_some());
+        assert!(InstallMethod::NixGui.upgrade_command().is_some());
+    }
+
+    #[test]
+    fn upgrade_commands_are_exact_supported_names() {
+        // Lock the strings so stale `omnyssh` names can never creep back in.
+        assert_eq!(
+            InstallMethod::Cargo.upgrade_command(),
+            Some("cargo install valkyriessh --force")
+        );
+        assert_eq!(
+            InstallMethod::Nix.upgrade_command(),
+            Some("nix profile upgrade valkyriessh")
+        );
+        assert_eq!(
+            InstallMethod::NixGui.upgrade_command(),
+            Some("nix profile upgrade valkyruessh-gui")
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ use valkyriessh_core::config::app_config::{
     load_app_config, save_cloud_sync_config, CloudSyncConfig,
 };
 use valkyriessh_core::sync::{
-    backend_from_config, load_manifest, staging_dir, SyncBackend, SyncEngine,
+    backend_from_config, load_manifest, staging_dir, Manifest, SyncBackend, SyncEngine,
 };
 use valkyriessh_core::user_sync::{
     apply_import, build_export_bundle, plan_import, pull_payloads, push_allowlisted, ImportAction,
@@ -145,10 +145,21 @@ pub fn sync_configure(
 #[specta::specta]
 pub async fn sync_preview(master_key: String) -> Result<SyncPreviewDto, String> {
     let (engine, backend) = sync_engine()?;
+    // Issue #97: plan against the *merged* state — local staging plus whatever
+    // the remote manifest mirror says other devices did. The fetch degrades to
+    // None on a wrong key or corruption, so preview still works offline.
+    let remote = engine
+        .fetch_remote_manifest(backend.as_ref(), &master_key)
+        .await
+        .map_err(|e| e.to_string())?;
+    let local = load_manifest(engine.staging_dir()).map_err(|e| e.to_string())?;
+    let manifest = match remote {
+        Some(remote) => Manifest::merge(&local, &remote),
+        None => local,
+    };
     let payloads = pull_payloads(&engine, backend.as_ref(), &master_key)
         .await
         .map_err(|e| e.to_string())?;
-    let manifest = load_manifest(engine.staging_dir()).map_err(|e| e.to_string())?;
     let paths = ImportPaths::from_platform().map_err(|e| e.to_string())?;
     let plan = plan_import(&manifest, &payloads, &paths);
     Ok(SyncPreviewDto {

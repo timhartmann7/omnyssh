@@ -103,6 +103,17 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // `--diagnose HOST` (#105): run the connection health checks against a saved
+    // host and exit before any terminal handling. Non-interactive by default —
+    // it never blocks on passphrase/password prompts from a shell one-shot.
+    if let Some(ref name) = cli.diagnose {
+        if let Err(e) = print_diagnosis(name).await {
+            eprintln!("diagnostics failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // Apply CLI theme override if provided and save it to config.
     if let Some(ref theme) = cli.theme {
         if valkyriessh_core::config::app_config::UiConfig::is_valid_theme(theme) {
@@ -182,5 +193,48 @@ fn print_sync_status(
         }
         None => println!("  staging dir: unavailable on this platform"),
     }
+    Ok(())
+}
+
+/// Run the connection diagnostics for `--diagnose HOST` (#105) and print the
+/// redacted report. The report never carries raw error strings or credentials —
+/// [`valkyriessh_core::diagnostics::DiagnosticReport::redacted_text`] formats it
+/// from typed stage outcomes only, so piping it anywhere is safe. Latency is
+/// recorded because the user explicitly asked for a probe run.
+async fn print_diagnosis(name: &str) -> anyhow::Result<()> {
+    use valkyriessh_core::config::load_all_hosts;
+    use valkyriessh_core::diagnostics::{Depth, DiagnosticOptions};
+
+    let hosts = load_all_hosts()?;
+    let host = hosts
+        .iter()
+        .find(|h| h.name == name)
+        .cloned()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no host named '{}' — known hosts: {}",
+                name,
+                if hosts.is_empty() {
+                    "(none configured)".to_string()
+                } else {
+                    hosts
+                        .iter()
+                        .map(|h| h.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            )
+        })?;
+
+    // record_latency is explicit here: a one-shot `--diagnose` run echoes the
+    // RTT sample into the report because that IS the user asking for it now.
+    let opts = DiagnosticOptions {
+        depth: Depth::Full,
+        record_latency: true,
+        ..Default::default()
+    };
+
+    let report = valkyriessh_core::diagnostics::diagnose(&host, &opts).await;
+    print!("{}", report.redacted_text());
     Ok(())
 }

@@ -116,3 +116,59 @@ describe('AI provider-control command wrappers (issue 107)', () => {
     expect(invoke).toHaveBeenCalledWith('ai_diagnostics');
   });
 });
+
+describe('diagnostics command wrappers', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  const report = {
+    hostName: 'web-01',
+    durationMs: 812,
+    stages: [
+      {
+        stage: 'dns',
+        address: null,
+        outcome: { ok: true, skippedReason: null, failureLabel: null, failureHint: null },
+        elapsedMs: 12,
+        detail: 'resolved 2 addresses'
+      }
+    ],
+    verdictLabel: null,
+    verdictHint: null,
+    rttMs: 24,
+    redactedText: 'web-01: all checks passed'
+  };
+
+  it('testConnection maps to test_connection with the host name and returns the report', async () => {
+    invoke.mockResolvedValue(report);
+    const { testConnection } = await fresh();
+    await expect(testConnection('web-01')).resolves.toEqual(report);
+    expect(invoke).toHaveBeenCalledWith('test_connection', { hostName: 'web-01' });
+  });
+
+  it('quickCheck maps to quick_check and returns the address probes', async () => {
+    const probes = [
+      {
+        address: '203.0.113.10',
+        dns: { ok: true, skippedReason: null, failureLabel: null, failureHint: null },
+        resolved: ['203.0.113.10'],
+        tcp: { ok: false, skippedReason: null, failureLabel: 'connection-refused', failureHint: 'Is the server running?' },
+        elapsedMs: 31
+      }
+    ];
+    invoke.mockResolvedValue(probes);
+    const { quickCheck } = await fresh();
+    await expect(quickCheck('web-01')).resolves.toEqual(probes);
+    expect(invoke).toHaveBeenCalledWith('quick_check', { hostName: 'web-01' });
+  });
+
+  it('a structured error rejection surfaces as an Error carrying the message', async () => {
+    // The generated binding returns { status: "error" } for non-Error rejections;
+    // the wrapper must turn that back into a thrown Error with the backend's text.
+    invoke.mockRejectedValue({ message: 'Unknown host "nope"' });
+    const { testConnection, quickCheck } = await fresh();
+    await expect(testConnection('nope')).rejects.toThrow('Unknown host "nope"');
+    await expect(quickCheck('nope')).rejects.toThrow('Unknown host "nope"');
+  });
+});

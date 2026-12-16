@@ -401,7 +401,7 @@ async fn lend_agent(mut channel: russh::Channel<client::Msg>, mut ended: watch::
 /// or its host key no longer matches `known_hosts`. A type of its own so a caller
 /// that reconnects by itself can stop instead of piling up failed logins.
 #[derive(Debug)]
-pub(crate) struct Refused(String);
+pub(crate) struct Refused(pub(crate) String);
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -425,7 +425,7 @@ pub(crate) struct KeyLoadFailed {
 }
 
 impl KeyLoadFailed {
-    fn new(path: &str, reason: &anyhow::Error) -> Self {
+    pub(crate) fn new(path: &str, reason: &anyhow::Error) -> Self {
         // The reason goes last: frontends cut messages at the first ':', and a
         // Windows path has one. `err`'s Display already names the path.
         let message = format!("SSH key could not be loaded from {path}: {reason:#}");
@@ -556,7 +556,7 @@ pub(crate) struct PassphraseRequired {
 }
 
 impl PassphraseRequired {
-    fn new(path: String, login: &str) -> Self {
+    pub(crate) fn new(path: String, login: &str) -> Self {
         // The path goes last: frontends cut messages at the first ':', and a
         // Windows path has one.
         let message = format!("SSH key requires a passphrase: {path}");
@@ -598,7 +598,7 @@ pub(crate) struct NoPassword {
 }
 
 impl NoPassword {
-    fn new(login: &str, host_name: &str) -> Self {
+    pub(crate) fn new(login: &str, host_name: &str) -> Self {
         // No ':' — frontends cut messages there, and the hint must survive.
         let message = format!(
             "SSH authentication failed for {host_name} (no key was accepted and no password is saved; open a terminal to enter it)"

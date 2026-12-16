@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { commands } from "#lib/bindings";
 import type {
   ContainerListDto,
+  AddressProbeDto,
   AiChatDto,
   AiCommandError,
   AiConnectionTestDto,
@@ -13,6 +14,7 @@ import type {
   AiHealthDto,
   ConfirmationsConfigDto,
   CloudSyncStatusDto,
+  DiagnosticsReportDto,
   FileEntryDto,
   GeneralConfigDto,
   HostDto,
@@ -788,5 +790,29 @@ export async function applySync(
 export async function pushSync(masterKey: string): Promise<string[]> {
   const res = await commands.syncPush(masterKey);
   if (res.status === "error") throw new Error(res.error);
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// Connection diagnostics (#105). Both commands run only because the user asked:
+// `test_connection` walks DNS, TCP, handshake and auth as far as it can without
+// prompting; `quick_check` is the reachability-only pre-flight (no authentication).
+// The panel renders the backend's stage results verbatim — hints included.
+// ---------------------------------------------------------------------------
+
+/** Full connection health check for a saved host (#105); returns the report with
+ *  one result per stage, the headline verdict (when something failed) and the
+ *  redacted shareable text. */
+export async function testConnection(hostName: string): Promise<DiagnosticsReportDto> {
+  const res = await commands.testConnection(hostName);
+  if (res.status === "error") throw new Error(res.error.message);
+  return res.data;
+}
+
+/** Reachability-only pre-flight (#105): DNS + TCP per candidate address, never
+ *  authenticates. Cheap enough to run whenever a detail view opens. */
+export async function quickCheck(hostName: string): Promise<AddressProbeDto[]> {
+  const res = await commands.quickCheck(hostName);
+  if (res.status === "error") throw new Error(res.error.message);
   return res.data;
 }

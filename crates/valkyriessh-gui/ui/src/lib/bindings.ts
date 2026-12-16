@@ -1048,6 +1048,31 @@ async syncPush(masterKey: string) : Promise<Result<string[], string>> {
 }
 },
 /**
+ * Full connection health check for a saved host (#105). Runs DNS, TCP
+ * (every candidate address), handshake and auth as far as it can without
+ * prompting; records one RTT sample because the user explicitly asked.
+ */
+async testConnection(hostName: string) : Promise<Result<DiagnosticsReportDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_connection", { hostName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Reachability-only pre-flight: DNS + TCP per candidate address, never
+ * authenticates (#105). Cheap enough to run on a detail view open.
+ */
+async quickCheck(hostName: string) : Promise<Result<AddressProbeDto[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("quick_check", { hostName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Health snapshot for the (future) assistant screen (#17). Deterministic — this never
  * touches the network, so it is safe to call at any time.
  */
@@ -1188,6 +1213,11 @@ updateAvailable: "update-available"
 
 /** user-defined types **/
 
+export type AddressProbeDto = { address: string; dns: StageOutcomeDto; 
+/**
+ * Resolved public addresses as strings; safe to render.
+ */
+resolved: string[]; tcp: StageOutcomeDto; elapsedMs: number }
 /**
  * What the configured AI provider can do right now (#17, Phase-2a). Mirrors the core
  * `Capabilities`; null in `ai_health` while the assistant is disabled or unconfigured.
@@ -1326,6 +1356,36 @@ export type ConfirmationsConfigDto = { confirmCloseTab: boolean }
 export type ConnectionStatusDto = { kind: "unknown" } | { kind: "connecting" } | { kind: "connected" } | { kind: "failed"; message: string }
 export type ContainerInfoDto = { id: string; name: string; image: string; state: string; status: string; ports: string }
 export type ContainerListDto = { runtime: string; containers: ContainerInfoDto[] }
+export type DiagnosticsReportDto = { hostName: string; durationMs: number; 
+/**
+ * Ordered; one group per candidate address tried.
+ */
+stages: DiagnosticsStageDto[]; 
+/**
+ * Headline verdict label when something failed; null when reachable/auth OK.
+ */
+verdictLabel: string | null; verdictHint: string | null; 
+/**
+ * RTT this run measured (first sample); null when nothing completed.
+ */
+rttMs: number | null; 
+/**
+ * The shareable redacted text — safe for clipboard and issue reports.
+ */
+redactedText: string }
+export type DiagnosticsStageDto = { 
+/**
+ * `dns` | `tcp` | `handshake` | `host-key` | `auth`.
+ */
+stage: string; 
+/**
+ * Which candidate address this result is about; null for host-level stages.
+ */
+address: string | null; outcome: StageOutcomeDto; elapsedMs: number; 
+/**
+ * Already-redacted detail line from the core classifier.
+ */
+detail: string }
 /**
  * A background error surfaced to the user.
  */
@@ -1584,6 +1644,27 @@ export type SnippetResult = { hostName: string; snippetName: string; ok: boolean
  * names are lowercase (`global`, `host`).
  */
 export type SnippetScopeDto = "global" | "host"
+/**
+ * One probe's outcome as the UI wants it: a boolean verdict plus the two extra
+ * shapes an outcome can carry (a classified failure, or the skip reason).
+ */
+export type StageOutcomeDto = { 
+/**
+ * True when the check passed.
+ */
+ok: boolean; 
+/**
+ * Set when the stage was skipped; why it did not apply.
+ */
+skippedReason: string | null; 
+/**
+ * Failure class label (e.g. `connection-refused`) when the check failed.
+ */
+failureLabel: string | null; 
+/**
+ * One-line remediation for the failure, if any.
+ */
+failureHint: string | null }
 /**
  * One planned import change for the preview list — rendered verbatim from the
  * core's [`ImportAction::summary`]; nothing is written before the user has seen it.

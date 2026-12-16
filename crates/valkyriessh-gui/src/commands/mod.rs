@@ -6,6 +6,9 @@
 pub mod ai;
 pub mod auth;
 pub mod clipboard;
+/// Connection diagnostics (#105): user-triggered health checks over the core
+/// `diagnostics` probes. Nothing is scheduled here — every run is one click.
+pub mod diagnostics;
 pub mod hosts;
 pub mod keysetup;
 pub mod ops;

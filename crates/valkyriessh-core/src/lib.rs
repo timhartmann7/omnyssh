@@ -10,6 +10,7 @@
 /// bundled model, nothing enabled or started automatically.
 pub mod ai;
 pub mod config;
+pub mod diagnostics;
 pub mod event;
 pub mod ssh;
 pub mod sync;

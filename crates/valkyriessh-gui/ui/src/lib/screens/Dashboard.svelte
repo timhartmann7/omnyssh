@@ -52,6 +52,7 @@
   import MetricHistoryModal from './MetricHistoryModal.svelte';
   import ContainerManagerModal from './ContainerManagerModal.svelte';
   import SystemdManagerModal from './SystemdManagerModal.svelte';
+  import ConnectionDiagnosticsModal from './ConnectionDiagnosticsModal.svelte';
   import VaultPrompt from './VaultPrompt.svelte';
   import { t } from '#lib/i18n';
   import type { Status } from '#lib/theme';
@@ -86,7 +87,8 @@
     | { kind: 'thresholds'; host: HostDto }
     | { kind: 'history'; host: HostDto }
     | { kind: 'containers'; host: HostDto }
-    | { kind: 'systemd'; host: HostDto };
+    | { kind: 'systemd'; host: HostDto }
+    | { kind: 'diagnostics'; host: HostDto };
 
   let dialog = $state<Dialog | null>(null);
   let thresholdDraft = $state<Record<MetricKey, MetricThresholdRule>>({
@@ -1034,6 +1036,15 @@
             <button
               type="button"
               class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
+              title={`Test the connection to ${card.host.name}`}
+              aria-label={`Test the connection to ${card.host.name}`}
+              onclick={() => (dialog = { kind: 'diagnostics', host: card.host })}
+            >
+              <Icon name="search" size={13} />
+            </button>
+            <button
+              type="button"
+              class="{iconBtn} opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100"
               title="Edit {card.host.name}"
               aria-label="Edit {card.host.name}"
               onclick={() => (dialog = { kind: 'edit', host: card.host })}
@@ -1276,6 +1287,8 @@
   <ContainerManagerModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
 {:else if dialog?.kind === 'systemd'}
   <SystemdManagerModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
+{:else if dialog?.kind === 'diagnostics'}
+  <ConnectionDiagnosticsModal hostName={dialog.host.name} onClose={() => (dialog = null)} />
 {:else if dialog?.kind === 'delete'}
   {@const host = dialog.host}
   <Modal label={tr('dashboard.deleteHost')} onClose={() => (dialog = null)}>

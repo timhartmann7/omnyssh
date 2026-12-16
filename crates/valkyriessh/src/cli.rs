@@ -37,4 +37,12 @@ pub struct Cli {
     /// no sync key is needed (the manifest carries digests only).
     #[arg(long)]
     pub sync_status: bool,
+
+    /// Run connection diagnostics against a saved host and exit without launching the TUI (#105).
+    /// Walks DNS, TCP reachability (every candidate address), SSH handshake and
+    /// authentication as far as it can non-interactively, printing a redacted
+    /// report with actionable hints for the first failure. The name must match a
+    /// host entry exactly (hosts.toml or ~/.ssh/config).
+    #[arg(long, value_name = "HOST")]
+    pub diagnose: Option<String>,
 }

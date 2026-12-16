@@ -107,6 +107,12 @@ jobs:
         # would not satisfy it).
         run: cargo install tauri-cli --locked --version "^2.13"
 
+      # gen/ is gitignored, so a fresh CI checkout has no Android scaffold —
+      # initialize it each run (same flow as the local on-device proof).
+      - name: Initialize Android project (scaffold gen/android)
+        working-directory: crates/valkyriessh-gui
+        run: cargo tauri android init
+
       # Unsigned release APKs are not installable; Tauri 2.13's gradle plugin also
       # refuses standalone `gradlew assembleDebug` (it needs the CLI options server).
       # `tauri android build --debug` produces a debug-signed APK adb accepts.

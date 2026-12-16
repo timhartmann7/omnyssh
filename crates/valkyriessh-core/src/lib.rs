@@ -12,6 +12,10 @@ pub mod ai;
 pub mod config;
 pub mod diagnostics;
 pub mod event;
+/// Platform-neutral secret storage (#96 phase 2): a `SecretStore` trait, a volatile
+/// in-memory backend for tests/desktop fallback, and an Android Keystore adapter
+/// behind `cfg(target_os = "android")`. No production code path uses it yet.
+pub mod secrets;
 pub mod ssh;
 pub mod sync;
 /// Encrypted restore points for cloud sync (issue 106): sealed generation

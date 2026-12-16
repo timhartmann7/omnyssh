@@ -7271,6 +7271,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "glob",
+ "jni 0.21.1",
  "libc",
  "pageant",
  "reqwest 0.12.28",

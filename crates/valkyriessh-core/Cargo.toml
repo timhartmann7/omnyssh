@@ -72,6 +72,12 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 # the running-check `agent_running` asks.
 pageant = "0.2"
 
+# Android Keystore secret storage (#96 phase 2): JNI bindings for the
+# `secrets::android` backend only. Scoped to the android target so desktop and
+# CI builds are completely untouched by this dependency.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["full", "test-util"] }
 tempfile = "3"

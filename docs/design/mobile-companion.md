@@ -120,13 +120,15 @@ and `cargo check -p valkyriessh-core --example mobile_spike` passed on the host 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Android cross-compile CI + reproducible setup | **shipped (this PR)** |
-| 2 | Secure keystore adapter (device keys in platform secure storage) | open |
+| 2 | Secure keystore adapter (device keys in platform secure storage) | **interface + adapter shipped** — `secrets.rs` (`SecretStore` trait, in-memory fallback, cfg-gated Android Keystore backend via JNI to reference `mobile/android/keystore/KeystoreBridge.kt`); not wired into any production path yet; device proof still phase 4 |
 | 3 | JNI / runtime boundary design | open |
 | 4 | Physical-device proof (real Keystore key, on-device run) | open |
 | 5 | Scope decision (A1 vs A2, or park umbrella) | open |
 
-The spike's `session` mode uses a local identity file as a stand-in — no real Keystore key; that
-caveat stays until phases 2–4 land. Issue #96 remains OPEN.
+The spike's `session` mode uses a local identity file as a stand-in — no real Keystore key. Phase 2
+adds the adapter behind a platform-neutral interface but deliberately does not wire it into any code
+path (sync files are owned by an open PR), so that caveat stays until phases 3–4 land. Issue #96
+remains OPEN.
 
 ## 4. Security invariants (inherited from cloud-sync.md §2, non-negotiable)
 
@@ -164,3 +166,20 @@ Tracked as their own sub-issues so this umbrella can stop carrying them:
 Issue #67 stays **open** as the umbrella until a mobile app ships (or the owner
 decides to park it); the cloud-sync half is already delivered under #66. Progress
 on each phase is tracked by the sub-issues listed above, which reference this doc.
+
+## 8. Repository topology decision (recorded with issue #96 phase 2)
+
+**Decision:** the Android companion stays a **module of this monorepo** — it is NOT split into a
+separate repository.
+
+**Rationale:** the companion reuses `valkyriessh-core` (SSH engine, sync, vault crypto), the GUI's
+Svelte + tauri-specta DTOs, and this repo's CI matrix directly. A separate repo would force core to
+be published and versioned externally, guaranteeing version drift between the engine the desktop app
+runs and the engine the phone runs — exactly the class of bug the single-source design avoids today.
+One repo also keeps the security invariants (§4) enforced by shared code rather than by review
+discipline across two codebases.
+
+**Exit clause:** if an independent product later needs standalone distribution (separate release
+cadence, store presence, or external contributors), split *then* — publish `valkyriessh-core` as a
+crate and let the app repo depend on released versions. The decision is reversible; the drift cost
+today is not.

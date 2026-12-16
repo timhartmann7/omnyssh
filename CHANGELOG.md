@@ -9,6 +9,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+---
+
+## 2.7.1 (2026-12-16)
+
 ### Added
 - **Cross-device cloud-sync previews:** an encrypted remote manifest mirror now lets devices preview updates from other machines. WebDAV writes use ETag-conditional updates and bounded merge/retry handling to avoid clobbering concurrent changes.
 - **Selective cloud sync and vault enumeration:** choose whether hosts, UI/confirmation settings, and vault reference names sync; deselected categories are not sealed or uploaded.
@@ -16,10 +20,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - **Encrypted sync restore history:** successful pushes can create bounded local encrypted generations with integrity verification, preview, and explicit confirmation before destructive restore operations.
 - **Connection health diagnostics:** user-triggered DNS, TCP, SSH handshake, host-key, and authentication checks with typed failure classes, remediation hints, redacted reports, a GUI “Test connection” action, and the `--diagnose HOST` CLI command.
 - **AI provider controls and deterministic help:** the optional assistant gains validated provider settings, bounded connection tests, health diagnostics, and built-in deterministic troubleshooting when no model is configured.
+- **AI change-review workflow (#136/#107):** proposed assistant changes are presented as review rows with per-change approval, applied only after explicit accept.
+- **Platform-neutral secret storage + Android Keystore adapter (#143, #96 phase 2):** core gains a `SecretStore` trait with a volatile in-memory fallback (error types never carry secret bytes) and an Android adapter over the OS keystore — hardware-backed AES-256-GCM master key with an optional biometric gate — plus a reference Kotlin bridge for the companion app.
+- **Sideloadable Android debug APK from CI (#144, #96 phase 3):** Tauri Android scaffold under the GUI crate; a GitHub Actions workflow builds a V2-signed debug APK artifact you can install on any Android phone.
 
 ### Fixed
 - **SSH identity-file errors:** explicitly configured identity files now report actionable load failures instead of collapsing into a generic authentication error.
 - **Update instructions:** remove unsupported Homebrew upgrade commands and distinguish the Nix TUI and GUI profile upgrade paths.
+- **Sync push warnings (#141/#122):** partial pushes and skipped restore points now surface as explicit warnings instead of failing silently.
+- **Sync correctness:** vault-ref tombstones no longer delete synced config, and the remote manifest is republished after selective pushes so previews reflect the last selection.
 
 ## 2.7.0 (2026-12-16)
 

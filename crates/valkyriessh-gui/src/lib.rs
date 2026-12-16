@@ -65,6 +65,7 @@ use valkyriessh_core::event::{CoreEvent, SessionId};
 use valkyriessh_core::ssh::pty::PtyManager;
 
 // Absolute at build time, so the export target is independent of the run CWD.
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/src/lib/bindings.ts");
 
 /// How long the hidden window may wait for the page before it is revealed anyway.
@@ -272,8 +273,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
 }
 
 /// Writes `bindings.ts` for the current IPC surface. Dev/test only — release
-/// builds ship no exporter and never regenerate.
-#[cfg(debug_assertions)]
+/// builds ship no exporter and never regenerate. Android is excluded because
+/// its app directory is a read-only filesystem: the export cannot succeed
+/// there, and a debug-signed CI APK would panic at startup on it (code 30).
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 fn export_bindings(path: impl AsRef<std::path::Path>) {
     // Emit `number` for u64 fields (`ageSeconds`, later the session/transfer ids);
     // their values stay well within JS's safe-integer range.
@@ -391,7 +394,8 @@ pub fn run() {
 
     let builder = specta_builder();
 
-    #[cfg(debug_assertions)]
+    // Android's FS is read-only at runtime — the exporter would panic there.
+    #[cfg(all(debug_assertions, not(target_os = "android")))]
     export_bindings(BINDINGS_PATH);
 
     let mut app = tauri::Builder::default();

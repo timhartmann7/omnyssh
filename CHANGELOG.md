@@ -9,7 +9,17 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
----
+### Added
+- **Cross-device cloud-sync previews:** an encrypted remote manifest mirror now lets devices preview updates from other machines. WebDAV writes use ETag-conditional updates and bounded merge/retry handling to avoid clobbering concurrent changes.
+- **Selective cloud sync and vault enumeration:** choose whether hosts, UI/confirmation settings, and vault reference names sync; deselected categories are not sealed or uploaded.
+- **Optional background cloud-sync pushes:** configure a bounded cadence for automatic pushes after explicitly enabling the feature and entering the session key. Pulls remain interactive and preview-before-apply.
+- **Encrypted sync restore history:** successful pushes can create bounded local encrypted generations with integrity verification, preview, and explicit confirmation before destructive restore operations.
+- **Connection health diagnostics:** user-triggered DNS, TCP, SSH handshake, host-key, and authentication checks with typed failure classes, remediation hints, redacted reports, a GUI “Test connection” action, and the `--diagnose HOST` CLI command.
+- **AI provider controls and deterministic help:** the optional assistant gains validated provider settings, bounded connection tests, health diagnostics, and built-in deterministic troubleshooting when no model is configured.
+
+### Fixed
+- **SSH identity-file errors:** explicitly configured identity files now report actionable load failures instead of collapsing into a generic authentication error.
+- **Update instructions:** remove unsupported Homebrew upgrade commands and distinguish the Nix TUI and GUI profile upgrade paths.
 
 ## 2.7.0 (2026-12-16)
 

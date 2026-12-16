@@ -37,6 +37,8 @@ curl -fsSL https://raw.githubusercontent.com/mwbreur/ValkyrieSSH/main/install.sh
 
 The script detects your OS and architecture and installs the latest desktop build — into `/Applications` on macOS, your app menu on Linux. Want the terminal app instead, or both? `curl … | sh -s -- --tui` (or `--both`). Prefer clicking? Grab the file for your platform from [**Releases**](https://github.com/mwbreur/ValkyrieSSH/releases/latest).
 
+**macOS signing note:** Current DMGs are ad-hoc signed and are not notarized with Apple. Gatekeeper may warn or block the first launch. Only proceed with the official release after verifying its published checksum; if macOS blocks it, use the system's **Open Anyway** flow under **System Settings → Privacy & Security**.
+
 | Platform | File |
 |----------|------|
 | macOS Apple Silicon | `ValkyrieSSH-aarch64-apple-darwin.dmg` |
@@ -93,7 +95,7 @@ Declare `LocalForward` and `DynamicForward` in `~/.ssh/config`, `hosts.toml`, or
 - **Hardened desktop webview:** Ships with a restrictive Content Security Policy (CSP) and zero remote telemetry.
 
 ### Optional AI troubleshooting assistant
-Disabled by default — nothing is downloaded, started, or sent anywhere until you turn it on. Point it at any **OpenAI-compatible endpoint** you run yourself, and it helps with SSH configuration problems, key setup, and connection errors. A privacy guard scrubs secrets from your text **before** anything can enter a prompt, user-provided content is treated as untrusted data (prompt-injection posture), and every network call happens only inside an explicitly invoked request to the endpoint you configured — no bundled model, no background pollers.
+Disabled by default — nothing is downloaded, started, or sent anywhere until you turn it on. Point it at a **keyless OpenAI-compatible endpoint** you run yourself (loopback HTTP for local models; HTTPS for remote endpoints), and it helps explain SSH configuration problems, key setup, and connection errors. It provides advice only: it does not change settings, connect to hosts, or execute commands. A privacy guard scrubs recognized secrets from your text **before** anything can enter a prompt, user-provided content is treated as untrusted data (prompt-injection posture), and every network call happens only inside an explicitly invoked request to the endpoint you configured — no bundled model, no background pollers.
 
 ### Search everything
 Hit ⌘K and start typing. Every host you have, plus every session already open. Enter drops you into a terminal on the host you picked, or back into the session you left.
@@ -105,7 +107,12 @@ Swaps every real IP on screen for a fake one. Record a demo or share your screen
 Both light and dark themes ship in the app (switch from the sidebar), along with built-in **English / Simplified Chinese (`zh-CN`)** language switching in Settings.
 
 ### Optional encrypted cloud config sync
-Disabled by default. Sync non-secret host, snippet, and app config across machines using a **Local folder** or **WebDAV** backend (HTTPS required for remote endpoints). Payloads are sealed client-side as opaque AES-256-GCM envelopes before leaving your machine — vault secrets and master passwords are never synced — and incoming changes show a preview/confirmation step in Settings before applying.
+Disabled by default. Sync selected manually added host records (passwords excluded), UI/confirmation preferences, and vault reference names across machines using a **Local folder** or **WebDAV** backend (HTTPS required for remote endpoints). **Snippets, vault secrets, and master passwords are not synced.** Payloads are sealed client-side as opaque AES-256-GCM envelopes before leaving your machine. Choose which entry categories to sync in Settings; optional background sync only pushes selected entries, while pulls always remain preview-and-confirm.
+
+The desktop app's Settings also exposes locally encrypted restore points created after successful pushes. Review a generation's contents before restoring; overwrites and removals require explicit confirmation.
+
+### Connection diagnostics
+Use **Test connection** on a host to run user-triggered DNS, TCP, SSH handshake, host-key, and authentication checks with actionable failure hints. The TUI also supports `valkyriessh --diagnose HOST` for a redacted one-shot report. Diagnostics do not run continuously or send telemetry.
 
 ### Small
 Around 130 MB of RAM with several sessions open, on a 20 MB download. Termius on the same machine, doing nothing, sat at 649 MB across nine processes. Full numbers in the [comparison](#comparison).

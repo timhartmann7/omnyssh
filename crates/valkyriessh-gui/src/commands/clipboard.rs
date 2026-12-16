@@ -25,7 +25,11 @@ fn with_clipboard<T>(
     })
 }
 
+// Mobile targets have no `arboard` backend (issue #96 phase 3): the commands below
+// are re-declared as clean "unsupported" stubs there, so the UI can fall back to
+// the webview clipboard instead of failing the build.
 #[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn with_clipboard<T>(
     op: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
 ) -> Result<T, CommandError> {
@@ -40,6 +44,7 @@ fn with_clipboard<T>(
 }
 
 /// Read the system clipboard as text.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 #[specta::specta]
 pub fn clipboard_read_text() -> Result<String, CommandError> {
@@ -47,8 +52,30 @@ pub fn clipboard_read_text() -> Result<String, CommandError> {
 }
 
 /// Put `text` on the system clipboard.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 #[specta::specta]
 pub fn clipboard_write_text(text: String) -> Result<(), CommandError> {
     with_clipboard(|cb| cb.set_text(text))
+}
+
+/// Mobile stubs: `arboard` does not compile for Android/iOS, and the OS clipboard
+/// is reachable from the webview anyway (navigator.clipboard), which the UI prefers.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+#[specta::specta]
+pub fn clipboard_read_text() -> Result<String, CommandError> {
+    Err(CommandError {
+        message: "native clipboard is not available on mobile".to_string(),
+    })
+}
+
+/// Mobile stub — see `clipboard_read_text`.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+#[specta::specta]
+pub fn clipboard_write_text(_text: String) -> Result<(), CommandError> {
+    Err(CommandError {
+        message: "native clipboard is not available on mobile".to_string(),
+    })
 }

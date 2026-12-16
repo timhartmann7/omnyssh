@@ -90,6 +90,7 @@ pub fn terminal_paste(webview: tauri::Webview) -> Result<(), CommandError> {
 /// outside any webview user gesture where `navigator.clipboard.writeText` may be denied.
 #[tauri::command]
 #[specta::specta]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn terminal_copy(text: String) -> Result<(), CommandError> {
     use std::sync::{Mutex, OnceLock};
 
@@ -114,4 +115,15 @@ pub fn terminal_copy(text: String) -> Result<(), CommandError> {
         *guard = Some(fresh);
     }
     Ok(())
+}
+
+/// Mobile stub — `arboard` does not compile for Android/iOS (issue #96 phase 3).
+/// The UI falls back to the webview clipboard; remote OSC 52 copies no-op here.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_copy(_text: String) -> Result<(), CommandError> {
+    Err(CommandError {
+        message: "native clipboard is not available on mobile".to_string(),
+    })
 }

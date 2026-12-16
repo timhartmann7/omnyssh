@@ -55,3 +55,67 @@ jobs:
 
       - name: Build mobile spike example for aarch64-linux-android
         run: cargo build -p valkyriessh-core --target aarch64-linux-android --example mobile_spike
+
+  android-apk:
+    name: Android debug APK (aarch64, sideloadable)
+    # Issue #96 phase 3: produce an installable debug APK for the arm64-v8a
+    # proof-on-device step. The CLI runs cargo (frontend via beforeBuildCommand)
+    # then Gradle; the artifact is a plain debug-signed APK — no Play Store,
+    # no release signing. See docs/design/mobile-companion.md §3.2.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Select JDK 17
+        # AGP 9.x requires JDK 17+. The runner image ships several Temurin
+        # JDKs as JAVA_HOME_* env vars; pick 17 without a third-party action.
+        run: |
+          JH="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          test -x "$JH/bin/java" || { echo "no usable JDK found at $JH"; exit 1; }
+          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
+          echo "$JH/bin" >> "$GITHUB_PATH"
+          "$JH/bin/java" -version
+
+      - name: Install Android NDK (pinned, reproducible)
+        run: |
+          yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.1.10909125"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+
+      - name: Point cargo at the NDK toolchain
+        run: |
+          BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
+
+      - name: Install Node.js
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 22
+
+      - name: Install tauri-cli (pinned)
+        # Gradle's RustPlugin invokes `cargo tauri android android-studio-script`,
+        # so the cargo-subcommand install is required (npm-installed CLI alone
+        # would not satisfy it).
+        run: cargo install tauri-cli --locked --version "^2.13"
+
+      # Unsigned release APKs are not installable; Tauri 2.13's gradle plugin also
+      # refuses standalone `gradlew assembleDebug` (it needs the CLI options server).
+      # `tauri android build --debug` produces a debug-signed APK adb accepts.
+      - name: Build debug APK (aarch64)
+        working-directory: crates/valkyriessh-gui
+        run: cargo tauri android build --debug --target aarch64
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: valkyriessh-debug-apk-aarch64
+          path: crates/valkyriessh-gui/gen/android/app/build/outputs/apk/universal/debug/*.apk

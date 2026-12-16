@@ -869,6 +869,15 @@ pub async fn sftp_open_external_editor(path: String, editor: String) -> Result<b
                     .arg(&path)
                     .status()
             }
+
+            // No terminal emulator to hand off to: mobile builds edit in place.
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "External terminal editing is desktop-only",
+                ))
+            }
         } else {
             Command::new(program).args(&args).arg(&path).status()
         }

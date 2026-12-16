@@ -15,14 +15,25 @@ publish = false
 name = "ValkyrieSSH"
 path = "src/main.rs"
 
+# Library target for the mobile builds (issue #96 phase 3): Android/iOS compile
+# this crate as a cdylib consumed by the generated Gradle projects under gen/.
+# The desktop bin is a plain executable, which links the `rlib` of the same lib;
+# iOS consumes the `staticlib`.
+[lib]
+name = "valkyriessh_gui"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# The `specta` feature makes `tauri::ipc::Channel` a `specta::Type`, so the terminal
-# stream channel (§3.3/§3.6) exports through tauri-specta like any other DTO.
-# `tray-icon` also makes the bundler depend on libayatana-appindicator3 on Linux.
-tauri = { version = "2", features = ["specta", "tray-icon"] }
+# `tauri` itself is declared once per platform in the two target tables below —
+# never here: a package listed in both `[dependencies]` and a target table only
+# merges reliably for feature *additions*, and the desktop leg needs an extra
+# feature (`tray-icon`) that must not leak into mobile builds. The `specta`
+# feature makes `tauri::ipc::Channel` a `specta::Type`, so the terminal stream
+# channel (§3.3/§3.6) exports through tauri-specta like any other DTO.
 valkyriessh-core = { path = "../valkyriessh-core" }
 serde = { workspace = true }
 tokio = { workspace = true }
@@ -53,9 +64,6 @@ tauri-plugin-single-instance = "2.4"
 # `generate_context!` embeds the `plugins.updater` config and expands to serde_json at
 # runtime; also asserts the wire form of DTOs in tests (e.g. HostDto never carries a password).
 serde_json = "1"
-# Native OS clipboard writes for OSC 52 sequences from remote TUI apps (which arrive
-# asynchronously over SSH, outside a webview user gesture).
-arboard = { version = "3", default-features = false }
 
 # To restore SIGPIPE after a failed `exec` in the AppImage render retry — `std` resets
 # it as part of the child setup it runs in this process and never puts it back — and to
@@ -72,6 +80,20 @@ x11-dl = "2"
 gtk = "0.18"
 # The webview's own paste, for the chord WebKitGTK cannot see under a non-Latin layout.
 webkit2gtk = "2"
+
+# Desktop-only: `tauri` (with the desktop feature set) and native clipboard writes for
+# OSC 52 sequences from remote TUI apps (which arrive asynchronously over SSH, outside a
+# webview user gesture). `tray-icon` has no system-tray API on Android/iOS — the crate
+# does not compile for mobile targets — so it stays here, and `arboard` likewise has no
+# Android/iOS backend. Mobile gets plain `tauri` in the table below.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2", features = ["specta", "tray-icon"] }
+arboard = { version = "3", default-features = false }
+
+# Mobile (issue #96 phase 3): no tray, no native clipboard backend; everything shared
+# stays in `[dependencies]` above.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri = { version = "2", features = ["specta"] }
 
 [dev-dependencies]
 # Property-based coverage of snippet param substitution (tech-gui.md §6.4, §7 Stage 2.2).

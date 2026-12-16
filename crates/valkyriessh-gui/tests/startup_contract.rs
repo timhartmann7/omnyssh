@@ -6,6 +6,9 @@ use std::path::Path;
 
 const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
 const MAIN_RS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs"));
+/// The launch sequence itself lives in the library target so the mobile builds
+/// (#96 phase 3) reuse it; `main.rs` only carries the link-time attribute.
+const LIB_RS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
 
 /// Without this attribute the binary links as a console app and Windows opens a
 /// terminal next to the window for the whole session.
@@ -45,11 +48,11 @@ fn the_window_starts_hidden_on_the_dark_background() {
 #[test]
 fn a_hidden_window_is_always_revealed() {
     assert!(
-        MAIN_RS.contains(".on_page_load("),
+        LIB_RS.contains(".on_page_load("),
         "the page-load reveal is gone — the window would stay hidden until the fallback"
     );
     assert!(
-        MAIN_RS.contains("REVEAL_FALLBACK"),
+        LIB_RS.contains("REVEAL_FALLBACK"),
         "the fallback reveal is gone — a frontend that never loads would leave no window"
     );
 }
@@ -61,7 +64,7 @@ fn a_hidden_window_is_always_revealed() {
 #[test]
 fn a_loaded_page_is_recorded_for_the_render_retry() {
     assert!(
-        MAIN_RS.contains("PAGE_LOADED.store("),
+        LIB_RS.contains("PAGE_LOADED.store("),
         "the page-load flag is no longer set — the app would restart itself on every \
          Linux launch"
     );
@@ -72,7 +75,7 @@ fn a_loaded_page_is_recorded_for_the_render_retry() {
 #[test]
 fn the_render_retry_is_a_release_only_behaviour() {
     assert!(
-        MAIN_RS.contains(r#"#[cfg(all(target_os = "linux", not(debug_assertions)))]"#),
+        LIB_RS.contains(r#"#[cfg(all(target_os = "linux", not(debug_assertions)))]"#),
         "the render retry is no longer gated to release builds — `tauri dev` would \
          restart itself whenever the dev server is slow"
     );
@@ -85,12 +88,12 @@ fn the_render_retry_is_a_release_only_behaviour() {
 #[test]
 fn the_render_retry_marks_the_child_it_starts() {
     assert!(
-        MAIN_RS.contains(".env(RETRY_MARKER, \"1\")"),
+        LIB_RS.contains(".env(RETRY_MARKER, \"1\")"),
         "the render retry no longer marks its child with RETRY_MARKER — the restart \
          would repeat for as long as the page fails to load"
     );
     assert!(
-        MAIN_RS.contains("std::env::var_os(RETRY_MARKER)"),
+        LIB_RS.contains("std::env::var_os(RETRY_MARKER)"),
         "the render retry no longer reads RETRY_MARKER — a marked child would restart \
          itself again"
     );
@@ -101,9 +104,9 @@ fn the_render_retry_marks_the_child_it_starts() {
 /// settings store and the updater — and, with the tray, a second icon — before quitting.
 #[test]
 fn the_single_instance_plugin_is_registered_first() {
-    let first = MAIN_RS.find(".plugin(").expect("main.rs registers plugins");
+    let first = LIB_RS.find(".plugin(").expect("lib.rs registers plugins");
     assert!(
-        MAIN_RS[first..].starts_with(".plugin(tauri_plugin_single_instance::init("),
+        LIB_RS[first..].starts_with(".plugin(tauri_plugin_single_instance::init("),
         "tauri_plugin_single_instance is no longer the first plugin registered"
     );
 }
@@ -113,8 +116,12 @@ fn the_single_instance_plugin_is_registered_first() {
 #[test]
 fn nothing_prevents_the_app_from_exiting() {
     let tray = read(Path::new(MANIFEST_DIR).join("src/tray.rs"));
+    let tray_desktop = read(Path::new(MANIFEST_DIR).join("src/tray/tray_desktop.rs"));
     assert!(
-        !MAIN_RS.contains("prevent_exit(") && !tray.contains("prevent_exit("),
+        !LIB_RS.contains("prevent_exit(")
+            && !MAIN_RS.contains("prevent_exit(")
+            && !tray.contains("prevent_exit(")
+            && !tray_desktop.contains("prevent_exit("),
         "prevent_exit would block the tray's Quit"
     );
 }
@@ -127,7 +134,7 @@ fn nothing_prevents_the_app_from_exiting() {
 #[test]
 fn window_state_restores_geometry_but_never_visibility() {
     assert!(
-        MAIN_RS.contains(".with_state_flags(WINDOW_STATE_FLAGS)"),
+        LIB_RS.contains(".with_state_flags(WINDOW_STATE_FLAGS)"),
         "the window-state plugin no longer takes its flags from WINDOW_STATE_FLAGS — \
          the default set includes VISIBLE and would reveal the window before it painted"
     );

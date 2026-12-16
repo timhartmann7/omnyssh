@@ -214,6 +214,9 @@ pub async fn sync_apply(
 /// pushed; host secrets and vault secrets are filtered out upstream
 /// (`crate::user_sync`), and this command never sees a plaintext secret it
 /// could store — the sync key is borrowed for sealing only.
+/// The push rides the shared fetch-merge-push-mirror round trip (issue #102):
+/// it publishes the encrypted manifest mirror conflict-safely, so other
+/// devices preview against true remote state instead of stale local merges.
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_push(
@@ -230,4 +233,63 @@ pub async fn sync_push(
     push_allowlisted(&engine, backend.as_ref(), &master_key, &bundle)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use valkyriessh_core::sync::{LocalDirBackend, SyncBackend};
+    use valkyriessh_core::user_sync::{push_allowlisted, ENTRY_HOSTS};
+
+    /// Issue #102 — `sync_push` delegates its entire backend interaction to
+    /// [`push_allowlisted`], so exercising that exit proves the command path:
+    /// a GUI push now publishes the encrypted manifest mirror (conflict-safely)
+    /// instead of pushing entry blobs and leaving other devices' previews stale.
+    /// Only the `State<GuiState>` host extraction is left to the live app — the
+    /// bundle it builds feeds this same exit unchanged.
+    #[tokio::test]
+    async fn sync_push_path_publishes_the_manifest_mirror() {
+        let dir = std::env::temp_dir().join(format!(
+            "vsk-gui-push-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("epoch")
+                .as_millis()
+        ));
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let engine = valkyriessh_core::sync::SyncEngine::new(&staging);
+        let backend = LocalDirBackend::new(dir.join("backend"));
+
+        // Exactly what sync_push hands to the exit: an allowlisted bundle.
+        let mut bundle = BTreeMap::new();
+        bundle.insert(
+            ENTRY_HOSTS.to_string(),
+            b"[[hosts]]\nname = \"gui\"".to_vec(),
+        );
+        let pushed = push_allowlisted(&engine, &backend, "gui-session-key", &bundle)
+            .await
+            .map_err(|e| e.to_string())
+            .expect("allowlisted push");
+        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+
+        // The mirror is published and openable with the session key — other
+        // devices' `sync_preview` now plans against this remote state.
+        let stored = backend
+            .pull(valkyriessh_core::sync::MANIFEST_ENTRY)
+            .await
+            .expect("pull mirror")
+            .expect("mirror must be published by the GUI push path");
+        assert_eq!(&stored[..4], b"VSC1", "mirror stays sealed ciphertext");
+        let mirror = engine
+            .fetch_remote_manifest(&backend, "gui-session-key")
+            .await
+            .expect("fetch mirror")
+            .expect("mirror present");
+        assert!(mirror.entries.iter().any(|entry| entry.id == ENTRY_HOSTS));
+
+        std::fs::remove_dir_all(&dir).ok(); // best-effort cleanup
+    }
 }

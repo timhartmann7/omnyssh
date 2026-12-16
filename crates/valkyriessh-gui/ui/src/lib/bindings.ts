@@ -1035,6 +1035,9 @@ async syncApply(masterKey: string, confirmConflicts: boolean) : Promise<Result<S
  * pushed; host secrets and vault secrets are filtered out upstream
  * (`crate::user_sync`), and this command never sees a plaintext secret it
  * could store — the sync key is borrowed for sealing only.
+ * The push rides the shared fetch-merge-push-mirror round trip (issue #102):
+ * it publishes the encrypted manifest mirror conflict-safely, so other
+ * devices preview against true remote state instead of stale local merges.
  */
 async syncPush(masterKey: string) : Promise<Result<string[], string>> {
     try {

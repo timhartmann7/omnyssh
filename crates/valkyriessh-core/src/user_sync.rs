@@ -151,27 +151,30 @@ pub fn build_export_bundle(
     Ok(bundle)
 }
 
-/// Push every allowlisted payload through the engine. Ids outside the
+/// Push every allowlisted payload through the engine as one shared sync round
+/// trip (issue #102): fetch → merge → push entries → conflict-safe manifest
+/// mirror. Every manual push from any surface (the GUI push button, TUI) rides
+/// this exit, so it publishes the encrypted remote manifest other devices
+/// preview against instead of leaving their previews stale. Ids outside the
 /// allowlist are rejected with a typed error — the export filter is enforced
-/// here, at the only exit to a backend, not just in the builders above.
+/// here, at the only exit to a backend, not just in the builders above; the
+/// reserved mirror id stays engine-internal and never travels as a payload.
 pub async fn push_allowlisted(
     engine: &SyncEngine,
     backend: &dyn crate::sync::SyncBackend,
     master_key: &str,
     payloads: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<String>> {
-    let mut pushed = Vec::new();
-    for (id, plaintext) in payloads {
+    for id in payloads.keys() {
         anyhow::ensure!(
             allowed_entry_ids().contains(&id.as_str()),
             "sync entry {id:?} is not allowlisted — refusing to push"
         );
-        engine
-            .push_entry(backend, id, plaintext, master_key)
-            .await?;
-        pushed.push(id.clone());
     }
-    Ok(pushed)
+    engine
+        .sync_with_backend(backend, master_key, payloads)
+        .await?;
+    Ok(payloads.keys().cloned().collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -491,6 +494,7 @@ mod tests {
     use super::*;
     use crate::config::app_config::AppConfig;
     use crate::ssh::client::HostSource;
+    use crate::sync::SyncBackend;
 
     const SECRET_PASSWORD: &str = "sup3r-s3cret-passphrase-never-sync";
 
@@ -584,6 +588,60 @@ mod tests {
             .await
             .expect_err("manifest id must not be a payload entry");
         assert!(err.to_string().contains("not allowlisted"));
+    }
+
+    /// Issue #102 — the shared exit every manual push rides (the GUI `sync_push`
+    /// button included) publishes the encrypted manifest mirror, so another
+    /// device's preview sees what was pushed instead of stale local state.
+    #[tokio::test]
+    async fn push_allowlisted_publishes_the_manifest_mirror() {
+        let dir = std::env::temp_dir().join(format!(
+            "vsk-push-mirror-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("epoch")
+                .as_millis()
+        ));
+        let staging = dir.join("staging");
+        let backend_root = dir.join("backend");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let engine = SyncEngine::new(&staging);
+        let backend = crate::sync::LocalDirBackend::new(&backend_root);
+
+        let mut payloads = BTreeMap::new();
+        payloads.insert(
+            ENTRY_HOSTS.to_string(),
+            hosts_payload(&[test_host("web-prod-1")]).expect("payload"),
+        );
+        let pushed = push_allowlisted(&engine, &backend, "session-key", &payloads)
+            .await
+            .expect("allowlisted push");
+        assert_eq!(pushed, vec![ENTRY_HOSTS.to_string()]);
+
+        // The entry itself is on the backend...
+        assert!(backend
+            .pull(ENTRY_HOSTS)
+            .await
+            .expect("pull hosts")
+            .is_some());
+        // ...and the mirror is there too: another device can fetch and open it.
+        let stored = backend
+            .pull(crate::sync::MANIFEST_ENTRY)
+            .await
+            .expect("pull mirror")
+            .expect("mirror must be published by a manual push");
+        assert_eq!(
+            &stored[..4],
+            b"VSC1",
+            "mirror must be sealed like every blob"
+        );
+        let mirror = engine
+            .fetch_remote_manifest(&backend, "session-key")
+            .await
+            .expect("fetch mirror")
+            .expect("mirror present");
+        assert!(mirror.entries.iter().any(|entry| entry.id == ENTRY_HOSTS));
     }
 
     #[test]

@@ -144,5 +144,31 @@ Reliability rules layered on top of the merge policy:
   pushes inside the same millisecond. Pulls need no lock: rename atomicity makes
   every manifest read see exactly one complete version.
 - **Remote-side note.** WebDAV object replacement is atomic per PUT as far as the
-  server guarantees it; cross-process serialization and versioned remote objects
-  remain phase-3 polish (§6).
+  server guarantees it. Cross-device serialization of the shared manifest mirror
+  is no longer outstanding: issue #102 landed a conditional-write protocol (§8).
+
+## 8. Manifest-mirror conflict safety (issue #102)
+
+The reserved `manifest` mirror is a *shared, mutable* object: two devices can read
+the same old version, push different entries, and each merge independently — a plain
+overwrite then loses the loser's updates (last writer wins). The mirror protocol is
+conflict-safe instead:
+
+- **Versioned reads.** `SyncBackend::pull_versioned` returns the stored blob plus an
+  opaque version token — a WebDAV `ETag`, or for `LocalDirBackend` the content hash.
+  A server that sends no ETag exposes no versioning and degrades to unconditional
+  writes rather than pretending to detect races.
+- **Conditional writes.** `SyncBackend::push_conditional` stores only while the remote
+  is still in the observed state: `If-Match` on WebDAV (412 ⇒ conflict), compare-and-
+  rename under the write lock locally, create-only-if-absent (`If-None-Match: *`) when
+  nothing was seen. A lost race returns `Ok(false)` — never reported as success.
+- **Bounded re-merge.** Every mirror attempt re-reads the remote manifest, decrypts it,
+  merges newest-wins into local staging, and writes back with a short backoff between
+  attempts; one shared round trip (`sync_with_backend`, and every `push_allowlisted`
+  caller including the GUI push button) rides that loop. Regression test:
+  `two_writers_race_never_lose_entries` — both devices' entries survive.
+- **Fail-closed everywhere.** The read path degrades to `Ok(None)` for *absent,
+  undecryptable and malformed* mirrors alike (preview falls back to local staging).
+  The write path refuses to overwrite a mirror it cannot decrypt or parse: skipping a
+  best-effort mirror degrades freshness; clobbering would silently destroy the other
+  device's entries.

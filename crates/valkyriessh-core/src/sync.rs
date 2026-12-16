@@ -31,11 +31,13 @@
 //! local manifest to the backend under the reserved entry id [`MANIFEST_ENTRY`],
 //! sealed with the same sync key as ordinary blobs — the remote store only ever
 //! sees ciphertext, so a server stays blind to ids, versions and digests.
-//! [`SyncEngine::fetch_remote_manifest`] pulls that mirror back (absent or
-//! undecryptable ⇒ `Ok(None)`, a first device never blocks a second) and
-//! [`SyncEngine::sync_with_backend`] does fetch-merge-push in one call: the
-//! preview→confirm flow then plans against *remote* state, not just local
-//! staging.
+//! [`SyncEngine::fetch_remote_manifest`] pulls that mirror back (absent,
+//! undecryptable or malformed ⇒ `Ok(None)`, a first device never blocks a
+//! second) and [`SyncEngine::sync_with_backend`] does fetch-merge-push in one
+//! call: the preview→confirm flow then plans against *remote* state, not just
+//! local staging. The mirror write is conflict-safe (issue #102): it reads the
+//! remote manifest with a version token and writes back conditionally, so two
+//! devices racing to mirror can never clobber each other's entries.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -359,12 +361,46 @@ pub fn save_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
 
 /// Where blobs travel. The design keeps this generic so WebDAV and S3 backends
 /// are drop-in later: implementations only ever see opaque ciphertext.
+///
+/// Issue #102: alongside plain [`SyncBackend::push`] / [`SyncBackend::pull`],
+/// the trait carries *versioned* reads and conditional writes so the shared
+/// manifest mirror can be merged without losing concurrent updates.
 #[async_trait]
 pub trait SyncBackend: Send + Sync {
     /// Store `blob` for `entry_id`, overwriting any previous version.
     async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()>;
     /// Fetch the stored blob for `entry_id`, or `Ok(None)` if absent.
     async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>>;
+    /// Fetch the stored blob together with its version token (issue #102), or
+    /// `Ok(None)` when no blob exists yet. The token is opaque backend state —
+    /// a WebDAV `ETag`, or for [`LocalDirBackend`] the content hash — fed back
+    /// to [`SyncBackend::push_conditional`]. `StoredBlob::etag` is `None` when
+    /// the server exposes no versioning; callers then degrade to unconditional
+    /// writes rather than pretending to detect races.
+    async fn pull_versioned(&self, entry_id: &str) -> Result<Option<StoredBlob>>;
+    /// Conditional write (issue #102): store `blob` only while the remote is
+    /// still in the state the caller observed — `expected` is the token from
+    /// [`SyncBackend::pull_versioned`], or `None` when nothing existed at
+    /// observation time. Returns `Ok(true)` when the write landed, `Ok(false)`
+    /// when another writer won the race (the caller must re-read and re-merge;
+    /// a lost race is never reported as success). Backends whose server ignores
+    /// preconditions overwrite unconditionally and return `Ok(true)`.
+    async fn push_conditional(
+        &self,
+        entry_id: &str,
+        blob: &[u8],
+        expected: Option<&str>,
+    ) -> Result<bool>;
+}
+
+/// A versioned view of a stored blob (issue #102): the bytes plus the opaque
+/// token that identifies exactly this version on the backend. `etag == None`
+/// means "present, but this backend/server exposes no versioning" — such a
+/// backend cannot detect concurrent writers and degrades to last-writer-wins.
+#[derive(Debug, Clone)]
+pub struct StoredBlob {
+    pub etag: Option<String>,
+    pub bytes: Vec<u8>,
 }
 
 /// Plain-directory backend: one file per entry under a root folder. Used by
@@ -391,6 +427,39 @@ impl LocalDirBackend {
         validate_entry_id(entry_id)?;
         Ok(self.root.join(format!("{entry_id}.vsc1")))
     }
+
+    /// Store atomically at `path` — callers must hold [`Self::write_lock`].
+    /// Deterministic temp name in the same directory, fsync, then rename
+    /// (issue #85): an interrupted write can never leave a truncated blob; the
+    /// previous version survives any failure.
+    async fn store_at(&self, path: &Path, blob: &[u8]) -> Result<()> {
+        tokio::fs::create_dir_all(&self.root).await?;
+        let tmp = temp_path_for(path);
+        let _ = tokio::fs::remove_file(&tmp).await; // stale crash leftover: discard
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .await
+            .with_context(|| format!("writing sync blob temp file {}", tmp.display()))?;
+        restrict_permissions(&tmp); // brief synchronous call: one metadata op
+        let result = async {
+            file.write_all(blob).await?;
+            file.sync_all().await?; // durability before the rename
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        drop(file); // release the handle before cleanup/rename (Windows share rules)
+        if let Err(e) = result {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e).with_context(|| format!("pushing sync blob to {}", path.display()));
+        }
+        if let Err(e) = tokio::fs::rename(&tmp, path).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e).context(format!("replacing sync blob {}", path.display()));
+        }
+        Ok(())
+    }
 }
 
 /// Entry ids must be safe single path/URL components (design doc §3): remote
@@ -413,35 +482,7 @@ impl SyncBackend for LocalDirBackend {
     async fn push(&self, entry_id: &str, blob: &[u8]) -> Result<()> {
         let path = self.blob_path(entry_id)?;
         let _write = self.write_lock.lock().await;
-        tokio::fs::create_dir_all(&self.root).await?;
-        // Atomic replacement (issue #85): deterministic temp name in the same
-        // directory, fsync, then rename — an interrupted write can never leave
-        // a truncated blob; the previous version survives any failure.
-        let tmp = temp_path_for(&path);
-        let _ = tokio::fs::remove_file(&tmp).await; // stale crash leftover: discard
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .await
-            .with_context(|| format!("writing sync blob temp file {}", tmp.display()))?;
-        restrict_permissions(&tmp); // brief synchronous call: one metadata op
-        let result = async {
-            file.write_all(blob).await?;
-            file.sync_all().await?; // durability before the rename
-            Ok::<(), anyhow::Error>(())
-        }
-        .await;
-        drop(file); // release the handle before cleanup/rename (Windows share rules)
-        if let Err(e) = result {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e).with_context(|| format!("pushing sync blob to {}", path.display()));
-        }
-        if let Err(e) = tokio::fs::rename(&tmp, &path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e).context(format!("replacing sync blob {}", path.display()));
-        }
-        Ok(())
+        self.store_at(&path, blob).await
     }
 
     async fn pull(&self, entry_id: &str) -> Result<Option<Vec<u8>>> {
@@ -451,6 +492,42 @@ impl SyncBackend for LocalDirBackend {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).context(format!("pulling sync blob {}", path.display())),
         }
+    }
+
+    /// Version token is the content hash (issue #102): two writers can only
+    /// disagree about a version when the stored bytes actually differ.
+    async fn pull_versioned(&self, entry_id: &str) -> Result<Option<StoredBlob>> {
+        let Some(bytes) = self.pull(entry_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(StoredBlob {
+            etag: Some(hex_lower(&Sha256::digest(&bytes))),
+            bytes,
+        }))
+    }
+
+    /// Compare-and-store under the write lock that guards every other write, so
+    /// the check and the replacement are one atomic step per backend instance.
+    async fn push_conditional(
+        &self,
+        entry_id: &str,
+        blob: &[u8],
+        expected: Option<&str>,
+    ) -> Result<bool> {
+        let path = self.blob_path(entry_id)?;
+        let _write = self.write_lock.lock().await;
+        let observed: Option<String> = match tokio::fs::read(&path).await {
+            Ok(bytes) => Some(hex_lower(&Sha256::digest(&bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(e).context(format!("checking sync blob {}", path.display()));
+            }
+        };
+        if observed.as_deref() != expected {
+            return Ok(false); // lost the race: state changed since the caller's read
+        }
+        self.store_at(&path, blob).await?;
+        Ok(true)
     }
 }
 
@@ -588,6 +665,77 @@ impl SyncBackend for WebDAVBackend {
             .await
             .context("reading cloud-sync response body")?;
         Ok(Some(bytes.to_vec()))
+    }
+
+    async fn pull_versioned(&self, entry_id: &str) -> Result<Option<StoredBlob>> {
+        let url = self.object_url(entry_id)?;
+        let request = self.with_basic_auth(self.client.get(url.as_str()));
+        let response = request
+            .send()
+            .await
+            .context("cloud-sync versioned pull failed")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None); // "no blob for this entry yet" — not an error.
+        }
+        anyhow::ensure!(
+            response.status().is_success(),
+            "cloud-sync versioned pull from {url} returned HTTP {}",
+            response.status().as_u16()
+        );
+        // Servers that send no ETag expose no versioning: report `None` and let
+        // callers degrade to unconditional writes instead of fake race detection.
+        // Read headers before the body consumes the response.
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let bytes = response
+            .bytes()
+            .await
+            .context("reading cloud-sync response body")?;
+        Ok(Some(StoredBlob {
+            etag,
+            bytes: bytes.to_vec(),
+        }))
+    }
+
+    async fn push_conditional(
+        &self,
+        entry_id: &str,
+        blob: &[u8],
+        expected: Option<&str>,
+    ) -> Result<bool> {
+        let url = self.object_url(entry_id)?;
+        // RFC 4915 preconditions (issue #102): `If-Match` carries the observed
+        // version token; nothing observed means create-only-if-absent. Servers
+        // that ignore preconditions overwrite unconditionally — a documented
+        // degradation, never a false conflict signal.
+        let builder = match expected {
+            Some(etag) => self
+                .client
+                .put(url.as_str())
+                .header(reqwest::header::IF_MATCH, etag),
+            None => self
+                .client
+                .put(url.as_str())
+                .header(reqwest::header::IF_NONE_MATCH, "*"),
+        };
+        let response = self
+            .with_basic_auth(builder)
+            .body(blob.to_vec())
+            .send()
+            .await
+            .context("cloud-sync conditional push failed")?;
+        if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Ok(false); // another writer landed first — re-read and re-merge
+        }
+        anyhow::ensure!(
+            response.status().is_success(),
+            "cloud-sync conditional push to {url} returned HTTP {}",
+            response.status().as_u16()
+        );
+        Ok(true)
     }
 }
 
@@ -766,25 +914,80 @@ impl SyncEngine {
 
     /// Mirror the current merged local manifest to the backend under
     /// [`MANIFEST_ENTRY`], sealed with `master` like every other blob (issue
-    /// #97). Best-effort by contract: a failed mirror push is reported as an
-    /// error to the caller, but ordinary entry pushes never depend on it —
-    /// the mirror is what makes *other devices'* previews true, so its loss
-    /// degrades freshness, never correctness.
+    /// #97). Conflict-safe (issue #102): each attempt re-reads the remote
+    /// mirror with its version token, merges newest-wins into local staging,
+    /// and writes back *only if* the remote is unchanged since that read — two
+    /// devices racing to mirror can never clobber each other's entries. A lost
+    /// race re-reads and retries (bounded). Best-effort by contract: a failed
+    /// mirror push is reported as an error to the caller, but ordinary entry
+    /// pushes never depend on it — the mirror is what makes *other devices'*
+    /// previews true, so its loss degrades freshness, never correctness.
     async fn push_manifest_mirror(&self, backend: &dyn SyncBackend, master: &str) -> Result<()> {
-        let manifest = load_manifest(&self.staging)?;
-        let plaintext = serde_json::to_vec(&manifest).context("serializing manifest mirror")?;
-        // Sealing is pure CPU work — keep it outside the transaction lock.
-        let blob = encrypt_blob(&plaintext, master)?;
-        backend.push(MANIFEST_ENTRY, &blob).await?;
-        Ok(())
+        const MAX_RACES: u32 = 6;
+        for attempt in 1..=MAX_RACES {
+            // 1. Read the remote mirror together with its version token.
+            let seen = backend.pull_versioned(MANIFEST_ENTRY).await?;
+
+            // 2. Merge newest-wins into local staging under the per-root lock.
+            //    Fail-closed: a remote mirror that cannot be decrypted or parsed
+            //    (wrong session key, corruption, malformed JSON) is *never*
+            //    overwritten — losing a mirror degrades freshness (contract),
+            //    but clobbering one would silently destroy the other device's
+            //    entries.
+            let mut unreadable_remote = false;
+            let merged = {
+                let lock = transaction_lock(&self.staging);
+                let _transaction = lock.lock().await;
+                let local = load_manifest(&self.staging)?;
+                match seen.as_ref() {
+                    None => local, // first device: seed the mirror from local state
+                    Some(stored) => match decrypt_blob(&stored.bytes, master) {
+                        Ok(plaintext) => match serde_json::from_slice::<Manifest>(&plaintext) {
+                            Ok(remote) => Manifest::merge(&local, &remote),
+                            Err(_) => {
+                                unreadable_remote = true;
+                                local
+                            }
+                        },
+                        Err(_) => {
+                            unreadable_remote = true;
+                            local
+                        }
+                    },
+                }
+            };
+            if unreadable_remote {
+                return Ok(()); // degrade: skip mirroring this round, never clobber
+            }
+
+            let plaintext = serde_json::to_vec(&merged).context("serializing manifest mirror")?;
+            // Sealing is pure CPU work — keep it outside the transaction lock.
+            let blob = encrypt_blob(&plaintext, master)?;
+            let expected = seen.as_ref().and_then(|stored| stored.etag.as_deref());
+            if backend
+                .push_conditional(MANIFEST_ENTRY, &blob, expected)
+                .await?
+            {
+                return Ok(()); // written without losing a race
+            }
+
+            // 3. Lost the race: another device mirrored between our read and our
+            //    write. Back off briefly and retry against the fresh remote state.
+            tokio::time::sleep(std::time::Duration::from_millis(10 * u64::from(attempt))).await;
+        }
+        anyhow::bail!(
+            "manifest mirror lost {MAX_RACES} consecutive write races — run the sync again"
+        );
     }
 
     /// Pull the remote manifest mirror and decrypt it (issue #97). `Ok(None)`
-    /// means "no mirror yet or not openable with this key" — a first device, a
-    /// wrong session key, or a corrupted mirror must never block the caller:
-    /// preview simply falls back to local staging state. The plaintext is the
-    /// JSON [`Manifest`] another machine last mirrored; it is *not* trusted as
-    /// more than a merge candidate (newest-wins per entry keeps it honest).
+    /// means "no mirror yet, or nothing usable behind this key" — absent, wrong
+    /// session key, corruption *and* malformed plaintext all degrade to
+    /// `None` with one fail-closed contract (issue #102): a first device never
+    /// blocks a second, and preview simply falls back to local staging state.
+    /// The plaintext is the JSON [`Manifest`] another machine last mirrored; it
+    /// is *not* trusted as more than a merge candidate (newest-wins per entry
+    /// keeps it honest).
     pub async fn fetch_remote_manifest(
         &self,
         backend: &dyn SyncBackend,
@@ -797,9 +1000,12 @@ impl SyncEngine {
             Ok(plaintext) => plaintext,
             Err(_) => return Ok(None), // wrong key or corrupt mirror: degrade, don't block
         };
-        let remote: Manifest = serde_json::from_slice(&plaintext)
-            .context("remote manifest mirror is not valid manifest JSON")?;
-        Ok(Some(remote))
+        match serde_json::from_slice::<Manifest>(&plaintext) {
+            Ok(remote) => Ok(Some(remote)),
+            // Malformed plaintext (issue #102): the documented fallback is total —
+            // degrade to local-only preview exactly like corruption, never error.
+            Err(_) => Ok(None),
+        }
     }
 
     /// One-call sync round trip (issue #97): fetch the remote manifest mirror,
@@ -1630,5 +1836,182 @@ mod tests {
             .await
             .expect("absent fetch")
             .is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Issue #102 — conflict-safe mirror protocol: versioned reads, conditional
+    // writes, and the fail-closed malformed-mirror contract.
+    // -----------------------------------------------------------------------
+
+    /// Conditional-write semantics of a versioned backend: a write carrying a
+    /// stale version token must conflict instead of clobbering, and create-only-
+    /// if-absent must refuse once the object exists.
+    #[tokio::test]
+    async fn conditional_writes_detect_concurrent_overwrites() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = LocalDirBackend::new(dir.path());
+
+        assert!(backend
+            .pull_versioned("hosts")
+            .await
+            .expect("pull")
+            .is_none());
+        // Create-if-absent: the "saw nothing" write only succeeds while still absent.
+        assert!(backend
+            .push_conditional("hosts", b"v1", None)
+            .await
+            .expect("conditional create"));
+
+        let seen = backend
+            .pull_versioned("hosts")
+            .await
+            .expect("versioned pull")
+            .expect("present");
+        let etag = seen.etag.expect("local backend versions by content hash");
+
+        // A rival writer lands between our read and our write...
+        backend.push("hosts", b"v2").await.expect("rival write");
+        assert!(
+            !backend
+                .push_conditional("hosts", b"mine", Some(&etag))
+                .await
+                .expect("conditional write"),
+            "a stale version token must conflict, never clobber"
+        );
+
+        // ...and the retry against the fresh version succeeds.
+        let fresh = backend
+            .pull_versioned("hosts")
+            .await
+            .expect("pull")
+            .expect("present");
+        assert!(backend
+            .push_conditional("hosts", b"mine", fresh.etag.as_deref())
+            .await
+            .expect("conditional retry"));
+        assert_eq!(
+            backend.pull("hosts").await.expect("pull"),
+            Some(b"mine".to_vec())
+        );
+
+        // A write that expected absence must also conflict once the object exists.
+        assert!(!backend
+            .push_conditional("hosts", b"clobber", None)
+            .await
+            .expect("conditional absent"));
+    }
+
+    /// Issue #102 regression — the concurrent-writer race: two devices with
+    /// their own staging roots sync into one shared remote at the same time.
+    /// Whichever mirror write lands second must re-read, merge and write again,
+    /// so *both* entry ids survive in the final remote manifest.
+    #[tokio::test]
+    async fn two_writers_race_never_lose_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = LocalDirBackend::new(dir.path());
+
+        let staging_a = dir.path().join("staging-a");
+        let staging_b = dir.path().join("staging-b");
+        std::fs::create_dir_all(&staging_a).expect("staging a");
+        std::fs::create_dir_all(&staging_b).expect("staging b");
+        let engine_a = SyncEngine::new(&staging_a);
+        let engine_b = SyncEngine::new(&staging_b);
+
+        let mut entries_a = BTreeMap::new();
+        entries_a.insert(String::from("hosts"), b"srv-a\n".to_vec());
+        let mut entries_b = BTreeMap::new();
+        entries_b.insert(String::from("settings"), b"[thresholds]\n".to_vec());
+
+        // Both round trips run concurrently: each fetches the (initially empty)
+        // remote state, pushes its entry, then mirrors — exactly the interleaving
+        // that used to let the second mirror PUT clobber the first device's entry.
+        let (result_a, result_b) = tokio::join!(
+            engine_a.sync_with_backend(&backend, MASTER, &entries_a),
+            engine_b.sync_with_backend(&backend, MASTER, &entries_b),
+        );
+        result_a.expect("device A sync");
+        result_b.expect("device B sync");
+
+        let stored = backend
+            .pull(MANIFEST_ENTRY)
+            .await
+            .expect("pull mirror")
+            .expect("mirror present");
+        let mirror: Manifest =
+            serde_json::from_slice(&decrypt_blob(&stored, MASTER).expect("open mirror"))
+                .expect("mirror JSON");
+        let ids: Vec<&str> = mirror
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert!(
+            ids.contains(&"hosts") && ids.contains(&"settings"),
+            "final remote manifest lost a device's entries: {ids:?}"
+        );
+    }
+
+    /// Issue #102 — the documented fallback is total: a mirror that decrypts but
+    /// is *not* valid manifest JSON degrades to `Ok(None)` exactly like corruption,
+    /// so preview falls back to local staging instead of surfacing an error.
+    #[tokio::test]
+    async fn manifest_mirror_malformed_json_degrades_to_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = LocalDirBackend::new(dir.path());
+        let blob = encrypt_blob(b"{ not a manifest: [", MASTER).expect("seal");
+        backend
+            .push(MANIFEST_ENTRY, &blob)
+            .await
+            .expect("store malformed mirror");
+
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        let engine = SyncEngine::new(&staging);
+        assert!(engine
+            .fetch_remote_manifest(&backend, MASTER)
+            .await
+            .expect("malformed mirror must degrade, not error")
+            .is_none());
+    }
+
+    /// Issue #102 — the mirror write path is fail-closed too: when the remote
+    /// mirror exists but cannot be opened with this session key, a sync round
+    /// skips mirroring instead of overwriting another device's manifest. Mirror
+    /// loss degrades freshness (documented); clobbering would lose entries.
+    #[tokio::test]
+    async fn mirror_push_never_clobbers_an_unreadable_remote() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = LocalDirBackend::new(dir.path());
+        // A device with a *different* session key already mirrored here.
+        let foreign = encrypt_blob(
+            &serde_json::to_vec(&Manifest::default()).expect("serialize"),
+            "other-session-key",
+        )
+        .expect("seal");
+        backend
+            .push(MANIFEST_ENTRY, &foreign)
+            .await
+            .expect("store foreign mirror");
+
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).expect("staging dir");
+        let engine = SyncEngine::new(&staging);
+        let mut entries = BTreeMap::new();
+        entries.insert(String::from("hosts"), b"srv\n".to_vec());
+        engine
+            .sync_with_backend(&backend, MASTER, &entries)
+            .await
+            .expect("sync round");
+
+        // The foreign mirror survived untouched — still openable only by its own key.
+        let stored = backend
+            .pull(MANIFEST_ENTRY)
+            .await
+            .expect("pull")
+            .expect("mirror present");
+        assert!(
+            decrypt_blob(&stored, "other-session-key").is_ok(),
+            "foreign mirror must not be clobbered by a device that cannot read it"
+        );
     }
 }

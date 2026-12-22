@@ -3,8 +3,8 @@
   // mounted for the session's whole life — hidden, not destroyed, when another entity
   // is active — so scrollback and the byte stream survive tab switches. Raw output
   // arrives on a per-session channel (§3.3/§3.6); keystrokes/resizes go back over the
-  // terminal commands. Subscribes to the theme, colour-scheme and font-size stores and
-  // restyles live (§5.1).
+  // terminal commands. Subscribes to the theme, colour-scheme and font-size stores, and
+  // to this host's own overrides of them, and restyles live (§5.1).
   import '@xterm/xterm/css/xterm.css';
   import { onMount, onDestroy } from 'svelte';
   import { derived, get } from 'svelte/store';
@@ -13,8 +13,8 @@
   import { Channel } from '@tauri-apps/api/core';
   import { theme } from '$lib/stores/theme';
   import { terminalFontSize } from '$lib/stores/terminalFontSize';
-  import { terminalColors } from '$lib/theme/terminalTheme';
   import { terminalScheme } from '$lib/stores/terminalScheme';
+  import { hostTerminalStyles, hostColors, hostFontSize } from '$lib/stores/hostTerminalStyle';
   import { sessions, type Session } from '$lib/stores/sessions';
   import { closeSession } from '$lib/stores/navigation';
   import { terminalDidExit } from '$lib/ipc/router';
@@ -137,7 +137,7 @@
 
       term = new Terminal({
         fontFamily: MONO,
-        fontSize: get(terminalFontSize),
+        fontSize: hostFontSize(get(hostTerminalStyles)[session.hostName], get(terminalFontSize)),
         cursorBlink: true,
         scrollback: 5000
       });
@@ -147,18 +147,20 @@
       term.onScroll(syncScrolled);
 
       // The #1 theme-regression guard (§5.1): push the matching xterm theme to this
-      // terminal — including already-open ones — whenever the app theme or the picked
-      // colour scheme changes. Its synchronous first call (pre-paint) also sets the
-      // initial colours.
-      themeUnsub = derived([theme, terminalScheme], ([t, scheme]) =>
-        terminalColors(scheme, t)
+      // terminal — including already-open ones — whenever the app theme, the picked
+      // colour scheme or this host's own scheme changes. Its synchronous first call
+      // (pre-paint) also sets the initial colours.
+      themeUnsub = derived([theme, terminalScheme, hostTerminalStyles], ([t, scheme, styles]) =>
+        hostColors(styles[session.hostName], scheme, t)
       ).subscribe((colors) => {
         if (term) term.options.theme = colors;
       });
 
       // Same for the font size: a new size changes how many columns and rows fit, so
       // refit, which also tells the remote side the new dimensions.
-      fontSizeUnsub = terminalFontSize.subscribe((size) => {
+      fontSizeUnsub = derived([terminalFontSize, hostTerminalStyles], ([appSize, styles]) =>
+        hostFontSize(styles[session.hostName], appSize)
+      ).subscribe((size) => {
         if (!term || term.options.fontSize === size) return;
         term.options.fontSize = size;
         scheduleFit();

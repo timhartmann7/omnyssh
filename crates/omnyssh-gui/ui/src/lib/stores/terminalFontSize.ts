@@ -13,10 +13,16 @@ export const DEFAULT_FONT_SIZE = 13;
 const MIN = 8;
 const MAX = 32;
 
+/** A stored/typed value as a usable font size, or undefined if it is junk. */
+export function validFontSize(value: unknown): number | undefined {
+  if (value == null || value === '') return undefined;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) && n >= MIN && n <= MAX ? Math.round(n) : undefined;
+}
+
 /** Coerce any stored/typed value to a usable font size; junk falls back to the default. */
 export function clampFontSize(value: unknown): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(n) && n >= MIN && n <= MAX ? Math.round(n) : DEFAULT_FONT_SIZE;
+  return validFontSize(value) ?? DEFAULT_FONT_SIZE;
 }
 
 function mirrored(): number {

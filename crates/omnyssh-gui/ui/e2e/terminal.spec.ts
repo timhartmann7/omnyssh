@@ -85,9 +85,13 @@ async function boot(page: Page): Promise<void> {
               return Promise.resolve(null);
             case 'terminal_resize':
               win.__resizes = ((win.__resizes as number | undefined) ?? 0) + 1;
+              win.__lastCols = (args as { cols: number }).cols;
               return Promise.resolve(null);
             case 'terminal_close':
               return Promise.resolve(null);
+            // Settings reads the tray support from this reply; a test that opens it needs one.
+            case 'set_tray_behavior':
+              return Promise.resolve({ available: true, minimize: true });
             case 'plugin:event|listen': {
               const { event, handler } = args as { event: string; handler: number };
               (listeners[event] ||= []).push(handler);
@@ -212,6 +216,29 @@ test('toggling the theme re-themes a live terminal (§5.1)', async ({ page }) =>
   // The #1 theme-regression guard: flipping the store re-themes the OPEN terminal.
   await page.getByTitle('Switch to light theme').click();
   await expect.poll(paintedBg).toBe('rgb(255, 255, 255)');
+});
+
+test('changing the font size resizes a live terminal and tells the backend', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('sh on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('omnyssh-ready');
+
+  const lastCols = () =>
+    page.evaluate(() => (window as unknown as { __lastCols?: number }).__lastCols ?? 0);
+  await expect.poll(lastCols).toBeGreaterThan(0);
+  const before = await lastCols();
+
+  // Bigger glyphs while the terminal stays open: fewer columns fit, and the refit
+  // reports the new size to the backend once the tab is shown again.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page
+    .getByRole('group', { name: 'Terminal font size' })
+    .getByRole('button', { name: '18', exact: true })
+    .click();
+  await page.getByRole('button', { name: 'web-1 · terminal', exact: true }).click();
+
+  await expect.poll(lastCols).toBeLessThan(before);
+  await expect(page.locator('.xterm-rows')).toContainText('omnyssh-ready');
 });
 
 type ExitStub = {

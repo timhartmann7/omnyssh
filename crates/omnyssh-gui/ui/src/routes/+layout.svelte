@@ -8,6 +8,7 @@
   import { streamerMode } from '$lib/stores/streamer';
   import { refreshInterval, driveMetricsRefresh } from '$lib/stores/settings';
   import { terminalFontSize } from '$lib/stores/terminalFontSize';
+  import { terminalScheme } from '$lib/stores/terminalScheme';
   import { trayBehavior, driveTray } from '$lib/stores/tray';
   import { dashboardView } from '$lib/stores/dashboardView';
   import { lastError } from '$lib/stores/notifications';
@@ -26,6 +27,7 @@
     void streamerMode.hydrate();
     void refreshInterval.hydrate();
     void terminalFontSize.hydrate();
+    void terminalScheme.hydrate();
     void trayBehavior.hydrate();
     void dashboardView.hydrate();
     void confirmQuit.hydrate();

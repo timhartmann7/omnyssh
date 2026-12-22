@@ -3,16 +3,18 @@
   // mounted for the session's whole life — hidden, not destroyed, when another entity
   // is active — so scrollback and the byte stream survive tab switches. Raw output
   // arrives on a per-session channel (§3.3/§3.6); keystrokes/resizes go back over the
-  // terminal commands. Subscribes to the theme and font-size stores and restyles live (§5.1).
+  // terminal commands. Subscribes to the theme, colour-scheme and font-size stores and
+  // restyles live (§5.1).
   import '@xterm/xterm/css/xterm.css';
   import { onMount, onDestroy } from 'svelte';
-  import { get } from 'svelte/store';
+  import { derived, get } from 'svelte/store';
   import type { Terminal } from '@xterm/xterm';
   import type { FitAddon } from '@xterm/addon-fit';
   import { Channel } from '@tauri-apps/api/core';
   import { theme } from '$lib/stores/theme';
   import { terminalFontSize } from '$lib/stores/terminalFontSize';
-  import { xtermTheme } from '$lib/theme/terminalTheme';
+  import { terminalColors } from '$lib/theme/terminalTheme';
+  import { terminalScheme } from '$lib/stores/terminalScheme';
   import { sessions, type Session } from '$lib/stores/sessions';
   import { closeSession } from '$lib/stores/navigation';
   import { terminalDidExit } from '$lib/ipc/router';
@@ -145,10 +147,13 @@
       term.onScroll(syncScrolled);
 
       // The #1 theme-regression guard (§5.1): push the matching xterm theme to this
-      // terminal — including already-open ones — whenever the store flips. Its
-      // synchronous first call (pre-paint) also sets the initial theme.
-      themeUnsub = theme.subscribe((t) => {
-        if (term) term.options.theme = xtermTheme(t);
+      // terminal — including already-open ones — whenever the app theme or the picked
+      // colour scheme changes. Its synchronous first call (pre-paint) also sets the
+      // initial colours.
+      themeUnsub = derived([theme, terminalScheme], ([t, scheme]) =>
+        terminalColors(scheme, t)
+      ).subscribe((colors) => {
+        if (term) term.options.theme = colors;
       });
 
       // Same for the font size: a new size changes how many columns and rows fit, so

@@ -218,6 +218,34 @@ test('toggling the theme re-themes a live terminal (§5.1)', async ({ page }) =>
   await expect.poll(paintedBg).toBe('rgb(255, 255, 255)');
 });
 
+test('a picked colour scheme recolours a live terminal and ignores the theme', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('sh on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('omnyssh-ready');
+
+  const paintedBg = () =>
+    page.evaluate(() => {
+      const root = document.querySelector('.xterm');
+      const els = root ? Array.from(root.querySelectorAll<HTMLElement>('*')) : [];
+      const painted = els.find((el) => el.style.backgroundColor);
+      return painted ? getComputedStyle(painted).backgroundColor : '';
+    });
+  const colours = () => page.getByRole('group', { name: 'Terminal colours' });
+
+  // Green on black, picked while the terminal is open.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await colours().getByRole('button', { name: /Green on black/ }).click();
+  await expect.poll(paintedBg).toBe('rgb(0, 0, 0)');
+
+  // A picked scheme stays put when the app goes light.
+  await page.getByTitle('Switch to light theme').click();
+  await expect.poll(paintedBg).toBe('rgb(0, 0, 0)');
+
+  // Back to Default: the terminal follows the (now light) theme again.
+  await colours().getByRole('button', { name: /Default/ }).click();
+  await expect.poll(paintedBg).toBe('rgb(255, 255, 255)');
+});
+
 test('changing the font size resizes a live terminal and tells the backend', async ({ page }) => {
   await boot(page);
   await page.getByTitle('sh on web-1').click();

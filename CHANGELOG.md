@@ -10,6 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Features
+- **The desktop app's terminal colours can be changed.** Settings, under Appearance, offers Green on black, Amber on black, Midnight, Paper and High contrast. A picked scheme stays the same in light and dark mode; Default follows the theme as before. The change applies to terminals that are already open, and it is kept across restarts.
 - **The desktop app's terminal font size can be changed.** It was fixed at 13. Settings, under Appearance, now offers 11 to 18; the change applies to terminals that are already open, and it is kept across restarts.
 
 ## 1.1.5 — 2026-10-09

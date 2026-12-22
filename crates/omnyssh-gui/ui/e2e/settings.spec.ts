@@ -113,6 +113,14 @@ test('the footer gear opens Settings; theme, interval, and update prefs work', a
   await page.getByRole('button', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
+  // Terminal colours: Default until a scheme is picked.
+  const schemes = page.getByRole('group', { name: 'Terminal colours' });
+  await expect(schemes.getByRole('button', { name: /Default/ })).toHaveAttribute('aria-pressed', 'true');
+  const green = schemes.getByRole('button', { name: /Green on black/ });
+  await green.click();
+  await expect(green).toHaveAttribute('aria-pressed', 'true');
+  await expect(schemes.getByRole('button', { name: /Default/ })).toHaveAttribute('aria-pressed', 'false');
+
   // Terminal font size is a segmented pref, defaulting to 13.
   const fontSizes = page.getByRole('group', { name: 'Terminal font size' });
   await expect(fontSizes.getByRole('button', { name: '13', exact: true })).toHaveAttribute('aria-pressed', 'true');

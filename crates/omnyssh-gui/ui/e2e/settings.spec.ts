@@ -113,6 +113,14 @@ test('the footer gear opens Settings; theme, interval, and update prefs work', a
   await page.getByRole('button', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
+  // Terminal font size is a segmented pref, defaulting to 13.
+  const fontSizes = page.getByRole('group', { name: 'Terminal font size' });
+  await expect(fontSizes.getByRole('button', { name: '13', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const size18 = fontSizes.getByRole('button', { name: '18', exact: true });
+  await size18.click();
+  await expect(size18).toHaveAttribute('aria-pressed', 'true');
+  await expect(fontSizes.getByRole('button', { name: '13', exact: true })).toHaveAttribute('aria-pressed', 'false');
+
   // Auto-refresh interval is a segmented pref.
   const tenSec = page.getByRole('button', { name: '10s', exact: true });
   await tenSec.click();

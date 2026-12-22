@@ -1,6 +1,6 @@
 <script lang="ts">
   // Minimal settings (tech-gui.md §4.3): the light/dark theme mirrored from the sidebar
-  // (§5.1), the metric auto-refresh interval and the tray (tauri-plugin-store UI prefs),
+  // (§5.1), the terminal font size, the metric auto-refresh interval and the tray (tauri-plugin-store UI prefs),
   // and the update preferences (`check_on_startup`) + a manual update check. Update prefs
   // persist to the shared config via `save_update_config`; the rest are frontend prefs.
   import { onMount } from 'svelte';
@@ -9,6 +9,7 @@
   import { theme } from '$lib/stores/theme';
   import { streamerMode } from '$lib/stores/streamer';
   import { refreshInterval, REFRESH_OPTIONS } from '$lib/stores/settings';
+  import { terminalFontSize, FONT_SIZE_OPTIONS } from '$lib/stores/terminalFontSize';
   import { traySupport, trayBehavior } from '$lib/stores/tray';
   import { confirmQuit } from '$lib/stores/quit';
   import { isMac } from '$lib/platform';
@@ -110,6 +111,28 @@
           >
             <span class="flex items-center gap-1.5"><Icon name="moon" size={14} /> Dark</span>
           </button>
+        </div>
+      </div>
+      <div class="mt-4 flex items-center justify-between gap-4 border-t border-default pt-4">
+        <div>
+          <p class="text-sm">Terminal font size</p>
+          <p class="text-xs text-muted">Applies to open terminals too.</p>
+        </div>
+        <div
+          class="flex flex-wrap justify-end gap-1 rounded-xl bg-surface-inset p-1"
+          role="group"
+          aria-label="Terminal font size"
+        >
+          {#each FONT_SIZE_OPTIONS as size (size)}
+            <button
+              type="button"
+              class="{seg} tabular-nums {segState($terminalFontSize === size)}"
+              aria-pressed={$terminalFontSize === size}
+              onclick={() => terminalFontSize.set(size)}
+            >
+              {size}
+            </button>
+          {/each}
         </div>
       </div>
     </Surface>

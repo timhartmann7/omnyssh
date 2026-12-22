@@ -3,7 +3,7 @@
   // mounted for the session's whole life — hidden, not destroyed, when another entity
   // is active — so scrollback and the byte stream survive tab switches. Raw output
   // arrives on a per-session channel (§3.3/§3.6); keystrokes/resizes go back over the
-  // terminal commands. Subscribes to the theme store and re-themes live (§5.1).
+  // terminal commands. Subscribes to the theme and font-size stores and restyles live (§5.1).
   import '@xterm/xterm/css/xterm.css';
   import { onMount, onDestroy } from 'svelte';
   import { get } from 'svelte/store';
@@ -11,6 +11,7 @@
   import type { FitAddon } from '@xterm/addon-fit';
   import { Channel } from '@tauri-apps/api/core';
   import { theme } from '$lib/stores/theme';
+  import { terminalFontSize } from '$lib/stores/terminalFontSize';
   import { xtermTheme } from '$lib/theme/terminalTheme';
   import { sessions, type Session } from '$lib/stores/sessions';
   import { closeSession } from '$lib/stores/navigation';
@@ -90,6 +91,7 @@
   let connected = false;
   let ready = $state(false);
   let themeUnsub: (() => void) | undefined;
+  let fontSizeUnsub: (() => void) | undefined;
   let resizeObserver: ResizeObserver | undefined;
   let fitScheduled = false;
   // The top-edge fade dissolves scrolled output into the top edge, but never the live
@@ -133,7 +135,7 @@
 
       term = new Terminal({
         fontFamily: MONO,
-        fontSize: 13,
+        fontSize: get(terminalFontSize),
         cursorBlink: true,
         scrollback: 5000
       });
@@ -147,6 +149,14 @@
       // synchronous first call (pre-paint) also sets the initial theme.
       themeUnsub = theme.subscribe((t) => {
         if (term) term.options.theme = xtermTheme(t);
+      });
+
+      // Same for the font size: a new size changes how many columns and rows fit, so
+      // refit, which also tells the remote side the new dimensions.
+      fontSizeUnsub = terminalFontSize.subscribe((size) => {
+        if (!term || term.options.fontSize === size) return;
+        term.options.fontSize = size;
+        scheduleFit();
       });
 
       // Route raw output into xterm. The channel is typed `number[]`, but the raw path
@@ -245,6 +255,7 @@
   onDestroy(() => {
     destroyed = true;
     themeUnsub?.();
+    fontSizeUnsub?.();
     resizeObserver?.disconnect();
     // Idempotent: a remote-exit teardown already dropped this id backend-side (§3.4).
     if (termId != null) void terminalClose(termId).catch(() => {});

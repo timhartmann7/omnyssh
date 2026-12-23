@@ -43,6 +43,7 @@
   import HostEditor from './HostEditor.svelte';
   import KeySetupConfirm from './KeySetupConfirm.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import { hostTerminalStyles } from '$lib/stores/hostTerminalStyle';
 
   type Dialog =
     | { kind: 'add' }
@@ -369,6 +370,8 @@
   async function confirmDelete(name: string): Promise<void> {
     try {
       await deleteHost(name);
+      // A host added later under the same name must not inherit this one's look.
+      hostTerminalStyles.remove(name);
       await reloadHosts();
     } catch (e) {
       lastError.set(message(e));

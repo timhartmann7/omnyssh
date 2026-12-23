@@ -1,6 +1,6 @@
 <script lang="ts">
   // Minimal settings (tech-gui.md §4.3): the light/dark theme mirrored from the sidebar
-  // (§5.1), the metric auto-refresh interval and the tray (tauri-plugin-store UI prefs),
+  // (§5.1), the terminal colours and font size, the metric auto-refresh interval and the tray (tauri-plugin-store UI prefs),
   // and the update preferences (`check_on_startup`) + a manual update check. Update prefs
   // persist to the shared config via `save_update_config`; the rest are frontend prefs.
   import { onMount } from 'svelte';
@@ -9,6 +9,9 @@
   import { theme } from '$lib/stores/theme';
   import { streamerMode } from '$lib/stores/streamer';
   import { refreshInterval, REFRESH_OPTIONS } from '$lib/stores/settings';
+  import { terminalFontSize, FONT_SIZE_OPTIONS } from '$lib/stores/terminalFontSize';
+  import { terminalScheme } from '$lib/stores/terminalScheme';
+  import { terminalColors, TERMINAL_SCHEMES } from '$lib/theme/terminalTheme';
   import { traySupport, trayBehavior } from '$lib/stores/tray';
   import { confirmQuit } from '$lib/stores/quit';
   import { isMac } from '$lib/platform';
@@ -110,6 +113,61 @@
           >
             <span class="flex items-center gap-1.5"><Icon name="moon" size={14} /> Dark</span>
           </button>
+        </div>
+      </div>
+      <div class="mt-4 border-t border-default pt-4">
+        <p class="text-sm">Terminal colours</p>
+        <p class="text-xs text-muted">
+          Default follows the theme; any other choice stays the same in light and dark.
+        </p>
+        <div
+          class="mt-3 flex flex-wrap gap-1 rounded-xl bg-surface-inset p-1"
+          role="group"
+          aria-label="Terminal colours"
+        >
+          {#each TERMINAL_SCHEMES as scheme (scheme.id)}
+            {@const colors = terminalColors(scheme.id, $theme)}
+            <button
+              type="button"
+              class="{seg} {segState($terminalScheme === scheme.id)}"
+              aria-pressed={$terminalScheme === scheme.id}
+              onclick={() => terminalScheme.set(scheme.id)}
+            >
+              <span class="flex items-center gap-2">
+                <!-- A preview of the scheme: its text colour on its background. The
+                     colours are data from terminalTheme.ts, not literals here. -->
+                <span
+                  aria-hidden="true"
+                  class="rounded border border-default px-1 font-mono text-[11px] leading-4"
+                  style:background-color={colors.background}
+                  style:color={colors.foreground}>Aa</span
+                >
+                {scheme.label}
+              </span>
+            </button>
+          {/each}
+        </div>
+      </div>
+      <div class="mt-4 flex items-center justify-between gap-4 border-t border-default pt-4">
+        <div>
+          <p class="text-sm">Terminal font size</p>
+          <p class="text-xs text-muted">Applies to open terminals too.</p>
+        </div>
+        <div
+          class="flex flex-wrap justify-end gap-1 rounded-xl bg-surface-inset p-1"
+          role="group"
+          aria-label="Terminal font size"
+        >
+          {#each FONT_SIZE_OPTIONS as size (size)}
+            <button
+              type="button"
+              class="{seg} tabular-nums {segState($terminalFontSize === size)}"
+              aria-pressed={$terminalFontSize === size}
+              onclick={() => terminalFontSize.set(size)}
+            >
+              {size}
+            </button>
+          {/each}
         </div>
       </div>
     </Surface>

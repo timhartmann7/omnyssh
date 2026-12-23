@@ -85,9 +85,13 @@ async function boot(page: Page): Promise<void> {
               return Promise.resolve(null);
             case 'terminal_resize':
               win.__resizes = ((win.__resizes as number | undefined) ?? 0) + 1;
+              win.__lastCols = (args as { cols: number }).cols;
               return Promise.resolve(null);
             case 'terminal_close':
               return Promise.resolve(null);
+            // Settings reads the tray support from this reply; a test that opens it needs one.
+            case 'set_tray_behavior':
+              return Promise.resolve({ available: true, minimize: true });
             case 'plugin:event|listen': {
               const { event, handler } = args as { event: string; handler: number };
               (listeners[event] ||= []).push(handler);
@@ -212,6 +216,101 @@ test('toggling the theme re-themes a live terminal (§5.1)', async ({ page }) =>
   // The #1 theme-regression guard: flipping the store re-themes the OPEN terminal.
   await page.getByTitle('Switch to light theme').click();
   await expect.poll(paintedBg).toBe('rgb(255, 255, 255)');
+});
+
+test('a picked colour scheme recolours a live terminal and ignores the theme', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('sh on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('omnyssh-ready');
+
+  const paintedBg = () =>
+    page.evaluate(() => {
+      const root = document.querySelector('.xterm');
+      const els = root ? Array.from(root.querySelectorAll<HTMLElement>('*')) : [];
+      const painted = els.find((el) => el.style.backgroundColor);
+      return painted ? getComputedStyle(painted).backgroundColor : '';
+    });
+  const colours = () => page.getByRole('group', { name: 'Terminal colours' });
+
+  // Green on black, picked while the terminal is open.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await colours().getByRole('button', { name: /Green on black/ }).click();
+  await expect.poll(paintedBg).toBe('rgb(0, 0, 0)');
+
+  // A picked scheme stays put when the app goes light.
+  await page.getByTitle('Switch to light theme').click();
+  await expect.poll(paintedBg).toBe('rgb(0, 0, 0)');
+
+  // Back to Default: the terminal follows the (now light) theme again.
+  await colours().getByRole('button', { name: /Default/ }).click();
+  await expect.poll(paintedBg).toBe('rgb(255, 255, 255)');
+});
+
+test("a host's own colours and font size win over the app settings, and stick", async ({ page }) => {
+  await boot(page);
+
+  // Give web-1 its own look; db-1 keeps the app settings (Default colours, 13).
+  await page.getByRole('button', { name: 'Edit web-1' }).click();
+  let editor = page.getByRole('dialog', { name: 'Edit host' });
+  await editor.getByLabel('Terminal colours').selectOption({ label: 'Green on black' });
+  await editor.getByLabel('Terminal font size').selectOption('18');
+  await editor.getByRole('button', { name: 'Save' }).click();
+  await expect(editor).toHaveCount(0);
+
+  // The editor shows the saved choice next time.
+  await page.getByRole('button', { name: 'Edit web-1' }).click();
+  editor = page.getByRole('dialog', { name: 'Edit host' });
+  await expect(editor.getByLabel('Terminal colours')).toHaveValue('green');
+  await expect(editor.getByLabel('Terminal font size')).toHaveValue('18');
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+
+  // The background of the terminal on screen (hidden tabs stay mounted).
+  const paintedBg = () =>
+    page.evaluate(() => {
+      const root = Array.from(document.querySelectorAll<HTMLElement>('.xterm')).find(
+        (el) => el.offsetParent !== null
+      );
+      const els = root ? Array.from(root.querySelectorAll<HTMLElement>('*')) : [];
+      const painted = els.find((el) => el.style.backgroundColor);
+      return painted ? getComputedStyle(painted).backgroundColor : '';
+    });
+  const lastCols = () =>
+    page.evaluate(() => (window as unknown as { __lastCols?: number }).__lastCols ?? 0);
+
+  await page.getByTitle('sh on web-1').click();
+  await expect(page.locator('.xterm-rows').first()).toContainText('omnyssh-ready');
+  await expect.poll(paintedBg).toBe('rgb(0, 0, 0)');
+  await expect.poll(lastCols).toBeGreaterThan(0);
+  const web1Cols = await lastCols();
+
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+  await page.getByTitle('sh on db-1').click();
+  await expect.poll(paintedBg).toBe('rgb(33, 33, 33)');
+  // Same window, smaller font: more columns fit in db-1's terminal than in web-1's at 18.
+  await expect.poll(lastCols).toBeGreaterThan(web1Cols);
+});
+
+test('changing the font size resizes a live terminal and tells the backend', async ({ page }) => {
+  await boot(page);
+  await page.getByTitle('sh on web-1').click();
+  await expect(page.locator('.xterm-rows')).toContainText('omnyssh-ready');
+
+  const lastCols = () =>
+    page.evaluate(() => (window as unknown as { __lastCols?: number }).__lastCols ?? 0);
+  await expect.poll(lastCols).toBeGreaterThan(0);
+  const before = await lastCols();
+
+  // Bigger glyphs while the terminal stays open: fewer columns fit, and the refit
+  // reports the new size to the backend once the tab is shown again.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page
+    .getByRole('group', { name: 'Terminal font size' })
+    .getByRole('button', { name: '18', exact: true })
+    .click();
+  await page.getByRole('button', { name: 'web-1 · terminal', exact: true }).click();
+
+  await expect.poll(lastCols).toBeLessThan(before);
+  await expect(page.locator('.xterm-rows')).toContainText('omnyssh-ready');
 });
 
 type ExitStub = {

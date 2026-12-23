@@ -7,6 +7,9 @@
   import { sidebarCollapsed } from '$lib/stores/ui';
   import { streamerMode } from '$lib/stores/streamer';
   import { refreshInterval, driveMetricsRefresh } from '$lib/stores/settings';
+  import { terminalFontSize } from '$lib/stores/terminalFontSize';
+  import { terminalScheme } from '$lib/stores/terminalScheme';
+  import { hostTerminalStyles } from '$lib/stores/hostTerminalStyle';
   import { trayBehavior, driveTray } from '$lib/stores/tray';
   import { dashboardView } from '$lib/stores/dashboardView';
   import { lastError } from '$lib/stores/notifications';
@@ -24,6 +27,9 @@
     void sidebarCollapsed.hydrate();
     void streamerMode.hydrate();
     void refreshInterval.hydrate();
+    void terminalFontSize.hydrate();
+    void terminalScheme.hydrate();
+    void hostTerminalStyles.hydrate();
     void trayBehavior.hydrate();
     void dashboardView.hydrate();
     void confirmQuit.hydrate();

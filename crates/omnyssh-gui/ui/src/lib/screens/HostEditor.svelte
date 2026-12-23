@@ -11,6 +11,9 @@
   import { isWindows } from '$lib/platform';
   import { maskAddress, maskHostname, maskText, streamerMode } from '$lib/stores/streamer';
   import { bracketed, emptyForwardRow, formToInput, type HostFormFields } from './hostForm';
+  import { hostTerminalStyles } from '$lib/stores/hostTerminalStyle';
+  import { FONT_SIZE_OPTIONS } from '$lib/stores/terminalFontSize';
+  import { TERMINAL_SCHEMES, isTerminalScheme } from '$lib/theme/terminalTheme';
 
   let {
     mode,
@@ -35,6 +38,12 @@
   let fields = $state<HostFormFields>({ ...initial });
   let error = $state<string | null>(null);
   let saving = $state(false);
+  // This host's own terminal look; '' means "use the app setting". A UI pref kept
+  // beside the other UI prefs, not in hosts.toml, so it is saved once the host is.
+  // svelte-ignore state_referenced_locally
+  const savedStyle = previousName ? $hostTerminalStyles[previousName] : undefined;
+  let termScheme = $state<string>(savedStyle?.scheme ?? '');
+  let termFontSize = $state<string>(savedStyle?.fontSize ? String(savedStyle.fontSize) : '');
   let nameEl = $state<HTMLInputElement>();
   let hostnameEl = $state<HTMLInputElement>();
   let userEl = $state<HTMLInputElement>();
@@ -92,6 +101,10 @@
     saving = true;
     try {
       await onSubmit(result.input, previousName);
+      hostTerminalStyles.setHost(result.input.name, {
+        scheme: isTerminalScheme(termScheme) ? termScheme : undefined,
+        fontSize: termFontSize ? Number(termFontSize) : undefined
+      });
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -219,6 +232,29 @@
         <span>Notes</span>
         <textarea bind:value={fields.notes} rows="2" class="{field} resize-y" placeholder="Optional"></textarea>
       </label>
+
+      <div class="grid grid-cols-2 gap-3">
+        <label class={label}>
+          <span>Terminal colours</span>
+          <Select bind:value={termScheme} class={field}>
+            <option value="">Use app setting</option>
+            {#each TERMINAL_SCHEMES as scheme (scheme.id)}
+              <option value={scheme.id}>
+                {scheme.id === 'default' ? 'Default (follow theme)' : scheme.label}
+              </option>
+            {/each}
+          </Select>
+        </label>
+        <label class={label}>
+          <span>Terminal font size</span>
+          <Select bind:value={termFontSize} class={field}>
+            <option value="">Use app setting</option>
+            {#each FONT_SIZE_OPTIONS as size (size)}
+              <option value={String(size)}>{size}</option>
+            {/each}
+          </Select>
+        </label>
+      </div>
 
       <div class="grid grid-cols-2 gap-3">
         <label class={label}>

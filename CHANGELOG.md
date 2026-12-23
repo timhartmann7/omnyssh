@@ -7,6 +7,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## Unreleased
+
+### Features
+- **The desktop app's terminal colours can be changed.** Settings, under Appearance, offers Green on black, Amber on black, Midnight, Paper and High contrast. A picked scheme stays the same in light and dark mode; Default follows the theme as before. The change applies to terminals that are already open, and it is kept across restarts.
+- **The desktop app's terminal font size can be changed.** It was fixed at 13. Settings, under Appearance, now offers 11 to 18; the change applies to terminals that are already open, and it is kept across restarts.
+- **A host can have its own terminal colours and font size.** In the desktop app, the host editor gains Terminal colours and Terminal font size. Each starts on "Use app setting"; a host given its own keeps it whatever Settings says, and open terminals for that host change at once. Hosts imported from `~/.ssh/config` can have one too, and deleting a host forgets its choice.
+
 ## 1.1.5 — 2026-10-09
 
 ### Features
